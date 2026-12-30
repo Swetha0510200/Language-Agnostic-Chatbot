@@ -1,0 +1,60 @@
+server:
+  port: ${SERVER_PORT:8080}
+
+spring:
+  application:
+    name: language-agnostic-chatbot
+  datasource:
+    url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/${DB_NAME:language_agnostic_chatbot}?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=UTF-8&serverTimezone=UTC&allowPublicKeyRetrieval=true&useSSL=false
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+  jpa:
+    hibernate:
+      ddl-auto: update
+    open-in-view: false
+    properties:
+      hibernate:
+        format_sql: false
+  servlet:
+    multipart:
+      max-file-size: 20MB
+      max-request-size: 25MB
+
+app:
+  cors:
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://localhost:3000}
+  jwt:
+    secret: ${JWT_SECRET:lac-dev-secret-key-please-override-in-production-env-256bits-min}
+    expiration-ms: ${JWT_EXPIRATION_MS:86400000}
+  admin:
+    email: ${APP_ADMIN_EMAIL:}
+    password: ${APP_ADMIN_PASSWORD:}
+    name: ${APP_ADMIN_NAME:System Administrator}
+  upload:
+    dir: ${APP_UPLOAD_DIR:./uploads}
+  bhashini:
+    user-id: ${BHASHINI_USER_ID:}
+    api-key: ${BHASHINI_API_KEY:}
+    pipeline-id: ${BHASHINI_PIPELINE_ID:64392f96daac500b55c543cd}
+    auth-url: ${BHASHINI_AUTH_URL:https://meity-auth.ulcacontrib.org/ulca/apis/v0/model/getModelsPipeline}
+    inference-url: ${BHASHINI_INFERENCE_URL:https://dhruva-api.bhashini.gov.in/services/inference/pipeline}
+  llm:
+    provider: ${LLM_PROVIDER:ollama}
+    api-key: ${LLM_API_KEY:}
+    model: ${LLM_MODEL:${OLLAMA_MODEL:qwen3:4b}}
+    vision-model: ${OLLAMA_VISION_MODEL:}
+    base-url: ${LLM_BASE_URL:${OLLAMA_BASE_URL:http://localhost:11434}}
+    timeout-seconds: ${LLM_TIMEOUT_SECONDS:240}
+    num-ctx: ${OLLAMA_NUM_CTX:2048}
+    num-predict: ${OLLAMA_NUM_PREDICT:2048}
+    temperature: ${LLM_TEMPERATURE:0.25}
+  search:
+    provider: ${SEARCH_PROVIDER:auto}
+    api-key: ${SEARCH_API_KEY:}
+    max-results: ${SEARCH_MAX_RESULTS:5}
+
+logging:
+  level:
+    com.lac.chatbot: INFO
+    org.springframework.security: WARN
