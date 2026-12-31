@@ -130,7 +130,7 @@ export default function VoicePlaybackControls({ text, languageCode, languages = 
           className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
           title={status === 'paused' ? 'Resume reading aloud' : 'Read answer aloud'}
         >
-          {status === 'paused' ? <Play className="h-3.5 w-3.5" aria-hidden="true" /> : <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />}
+          {status === 'paused' ? <Play className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
           <span>{status === 'paused' ? 'Resume' : 'Listen'}</span>
         </button>
       ) : status === 'loading' ? (
@@ -142,7 +142,7 @@ export default function VoicePlaybackControls({ text, languageCode, languages = 
           className="inline-flex items-center gap-1 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 px-2.5 py-1 text-xs font-medium text-blue-700 dark:text-blue-300 transition"
           title="Pause audio"
         >
-          <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+          <Pause className="h-3.5 w-3.5" />
           <span>Pause</span>
         </button>
       )}
@@ -154,7 +154,7 @@ export default function VoicePlaybackControls({ text, languageCode, languages = 
           className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2 py-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 transition"
           title="Stop audio"
         >
-          <Square className="h-3 w-3" aria-hidden="true" />
+          <Square className="h-3 w-3" />
           <span>Stop</span>
         </button>
       )}

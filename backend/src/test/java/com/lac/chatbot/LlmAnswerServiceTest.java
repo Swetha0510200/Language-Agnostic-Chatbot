@@ -40,9 +40,5 @@ class LlmAnswerServiceTest {
         String cleanCode = "```python\ndef search(nums, target):\n    return 0\n```";
         assertThat(LlmAnswerService.stripThinkingContent(cleanCode))
                 .isEqualTo(cleanCode);
-
-        String leakedMonologue = "Okay, the user is asking what AI is. Let me structure this clearly.\n\nArtificial Intelligence (AI) enables computers to learn and reason.";
-        assertThat(LlmAnswerService.stripThinkingContent(leakedMonologue))
-                .isEqualTo("Artificial Intelligence (AI) enables computers to learn and reason.");
     }
 }

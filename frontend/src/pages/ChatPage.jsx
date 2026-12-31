@@ -18,7 +18,6 @@ import {
   Paperclip,
   Pencil,
   Plus,
-  RotateCcw,
   Search,
   Send,
   ShieldAlert,
@@ -61,7 +60,6 @@ export default function ChatPage() {
   const [listening, setListening] = useState(false);
   const [voiceNotice, setVoiceNotice] = useState('');
   const [sending, setSending] = useState(false);
-  const [streamStage, setStreamStage] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [isOnline, setIsOnline] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true);
 
@@ -325,73 +323,30 @@ export default function ChatPage() {
     if (e) e.preventDefault();
     const trimmed = inputText.trim();
     if (!trimmed || sendingRef.current) return;
-    await sendPrompt(trimmed, attachment);
-  };
-
-  const handleRegenerate = async (assistantIndex) => {
-    if (sendingRef.current) return;
-    let promptText = '';
-    for (let i = assistantIndex - 1; i >= 0; i--) {
-      if (messages[i]?.senderType === 'USER') {
-        promptText = (messages[i].originalText || '').replace(/^\[Attached:[^\]]+\]\n?/, '').trim();
-        break;
-      }
-    }
-    if (!promptText) return;
-    await sendPrompt(promptText, null);
-  };
-
-  const sendPrompt = async (trimmed, currentAttachment) => {
-    if (!trimmed || sendingRef.current) return;
 
     sendingRef.current = true;
     setErrorMsg('');
     setSending(true);
-    setStreamStage('Understanding question...');
     const controller = new AbortController();
     abortControllerRef.current = controller;
+    const currentAttachment = attachment;
 
-    const tempUserId = `temp-user-${Date.now()}`;
-    const tempAiId = `temp-ai-${Date.now()}`;
     const optimisticUserMsg = {
-      id: tempUserId,
+      id: `temp-${Date.now()}`,
       senderType: 'USER',
       originalText: currentAttachment ? `[Attached: ${currentAttachment.fileName}]\n${trimmed}` : trimmed,
       detectedLanguage: manualSourceLanguage === 'auto' ? preferredLanguage : manualSourceLanguage,
       inputMode,
       createdAt: new Date().toISOString(),
     };
-    const optimisticAiMsg = {
-      id: tempAiId,
-      senderType: 'ASSISTANT',
-      originalText: '',
-      responseText: '',
-      responseLanguage: preferredLanguage,
-      detectedLanguage: manualSourceLanguage === 'auto' ? preferredLanguage : manualSourceLanguage,
-      verificationStatus: 'GENERAL_AI',
-      isStreaming: true,
-      sources: [],
-      createdAt: new Date().toISOString(),
-    };
-
-    setMessages((prev) => [...prev, optimisticUserMsg, optimisticAiMsg]);
+    setMessages((prev) => [...prev, optimisticUserMsg]);
     setInputText('');
     setAttachment(null);
 
-    let streamedAnyToken = false;
-    let completedMessage = null;
-
     try {
-      const apiBase = import.meta.env.VITE_API_BASE_URL || '/api';
-      const token = localStorage.getItem('lac_token');
-      const res = await fetch(`${apiBase}/chat/ask/stream`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'text/event-stream',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({
+      const { data } = await api.post(
+        '/chat/ask',
+        {
           conversationId: activeConv?.id || (conversationId ? Number(conversationId) : null),
           message: trimmed,
           preferredLanguage,
@@ -402,128 +357,30 @@ export default function ChatPage() {
           attachmentName: currentAttachment?.fileName || null,
           attachmentText: currentAttachment?.extractedText || null,
           useContextMemory,
-        }),
-        signal: controller.signal,
-      });
-
-      if (res.status === 401) {
-        localStorage.removeItem('lac_token');
-        localStorage.removeItem('lac_user');
-        window.location.href = '/login';
-        return;
-      }
-      if (!res.ok || !res.body) {
-        let errText = `Request failed (${res.status})`;
-        try {
-          const errJson = await res.json();
-          if (errJson?.message) errText = errJson.message;
-        } catch {
-          // ignore non-json error
-        }
-        throw new Error(errText);
-      }
-
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder('utf-8');
-      let buffer = '';
-
-      const processFrame = (rawFrame) => {
-        const lines = rawFrame.split(/\r?\n/);
-        let eventName = 'message';
-        const dataLines = [];
-        for (const line of lines) {
-          if (line.startsWith('event:')) {
-            eventName = line.slice(6).trim();
-          } else if (line.startsWith('data:')) {
-            dataLines.push(line.slice(5).trimStart());
-          }
-        }
-        if (dataLines.length === 0) return;
-        const payloadStr = dataLines.join('\n');
-        let payload;
-        try {
-          payload = JSON.parse(payloadStr);
-        } catch {
-          return;
-        }
-
-        if (eventName === 'stage') {
-          if (payload.label) setStreamStage(payload.label);
-        } else if (eventName === 'delta') {
-          const tok = payload.token || '';
-          if (tok) {
-            streamedAnyToken = true;
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === tempAiId
-                  ? { ...m, responseText: (m.responseText || '') + tok, originalText: (m.originalText || '') + tok }
-                  : m
-              )
-            );
-          }
-        } else if (eventName === 'complete') {
-          completedMessage = payload;
-        } else if (eventName === 'error') {
-          throw new Error(payload.message || 'Unable to generate response.');
-        }
-      };
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const parts = buffer.split(/\r?\n\r?\n/);
-        buffer = parts.pop() || '';
-        for (const part of parts) {
-          if (part.trim()) processFrame(part);
-        }
-      }
-      if (buffer.trim()) {
-        processFrame(buffer);
-      }
+        },
+        { signal: controller.signal }
+      );
 
       setInputMode('TEXT');
       await loadConversations(searchQuery);
-      if (completedMessage?.conversationId) {
-        if (!conversationId || Number(conversationId) !== completedMessage.conversationId) {
-          navigate(`/chat/${completedMessage.conversationId}`, { replace: true });
-        } else {
-          await loadConversationDetail(completedMessage.conversationId);
-        }
+      if (!conversationId || Number(conversationId) !== data.conversationId) {
+        navigate(`/chat/${data.conversationId}`, { replace: true });
       } else {
-        setMessages((prev) => prev.filter((m) => m.id !== tempAiId));
+        await loadConversationDetail(data.conversationId);
       }
     } catch (err) {
-      if (err.name === 'AbortError' || err.name === 'CanceledError' || err.code === 'ERR_CANCELED') {
-        setMessages((prev) =>
-          streamedAnyToken
-            ? prev.map((m) =>
-                m.id === tempAiId
-                  ? {
-                      ...m,
-                      isStreaming: false,
-                      uncertaintyWarning: 'Generation stopped before completion.',
-                    }
-                  : m
-              )
-            : prev.filter((m) => m.id !== tempUserId && m.id !== tempAiId)
-        );
-        if (!streamedAnyToken) {
-          setInputText(trimmed);
-          if (currentAttachment) setAttachment(currentAttachment);
-        }
+      setMessages((prev) => prev.filter((m) => m.id !== optimisticUserMsg.id));
+      setInputText(trimmed);
+      if (currentAttachment) setAttachment(currentAttachment);
+      if (err.name === 'CanceledError' || err.code === 'ERR_CANCELED') {
         setToastMsg('Generation stopped.');
       } else {
-        setMessages((prev) => prev.filter((m) => m.id !== tempUserId && m.id !== tempAiId));
-        setInputText(trimmed);
-        if (currentAttachment) setAttachment(currentAttachment);
-        setErrorMsg(err.friendlyMessage || err.message || 'Unable to process your question right now.');
+        setErrorMsg(err.friendlyMessage || 'Unable to process your question right now.');
       }
     } finally {
       abortControllerRef.current = null;
       sendingRef.current = false;
       setSending(false);
-      setStreamStage('');
     }
   };
 
@@ -826,7 +683,7 @@ export default function ChatPage() {
               </div>
             </div>
           ) : (
-            messages.map((msg, msgIdx) => {
+            messages.map((msg) => {
               const isUser = msg.senderType === 'USER';
               if (isUser) {
                 return (
@@ -834,7 +691,7 @@ export default function ChatPage() {
                     <div className="max-w-2xl rounded-2xl rounded-br-sm bg-blue-600 px-4 py-3 text-sm text-white shadow-xs">
                       <p className="whitespace-pre-wrap leading-relaxed">{msg.originalText}</p>
                       <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-blue-100">
-                        <span>{msg.inputMode === 'VOICE' ? 'Voice Input' : 'Text'}</span>
+                        <span>{msg.inputMode === 'VOICE' ? '🎙 Voice Input' : '⌨ Text'}</span>
                         <span>• Detected: {getLanguageLabel(msg.detectedLanguage, languages)}</span>
                         {msg.codeMixed && <span className="rounded bg-blue-500 px-1.5 py-0.5">Code-Mixed</span>}
                       </div>
@@ -856,7 +713,6 @@ export default function ChatPage() {
 
               const StatusIcon = statusBadge.Icon;
               const fb = feedbackMap[msg.id];
-              const isLastAssistant = !msg.isStreaming && msgIdx === messages.length - 1;
 
               return (
                 <div key={msg.id} className="flex justify-start">
@@ -865,15 +721,15 @@ export default function ChatPage() {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${statusBadge.cls}`}>
-                          <StatusIcon className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>{statusBadge.label}</span>
+                          <StatusIcon className="h-3.5 w-3.5" />
+                          {statusBadge.label}
                         </span>
                         <LanguageBadge
                           code={msg.detectedLanguage}
                           codeMixed={msg.codeMixed}
                           method={msg.detectionMethod}
                         />
-                        {msg.confidenceScore != null && msg.verificationStatus !== 'CONVERSATIONAL' && !msg.isStreaming && (
+                        {msg.confidenceScore != null && msg.verificationStatus !== 'CONVERSATIONAL' && (
                           <span className="text-xs text-[var(--text-secondary)]">
                             Confidence: <strong>{Math.round(msg.confidenceScore * 100)}%</strong>
                           </span>
@@ -884,67 +740,49 @@ export default function ChatPage() {
                           </span>
                         )}
                       </div>
-                      {!msg.isStreaming && (
-                        <div className="flex items-center gap-1.5">
-                          {isLastAssistant && !sending && (
-                            <button
-                              type="button"
-                              onClick={() => handleRegenerate(msgIdx)}
-                              className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-page)] px-2 py-1 text-[11px] font-medium hover:bg-[var(--bg-elevated)] transition"
-                              title="Regenerate response"
-                            >
-                              <RotateCcw className="h-3 w-3" aria-hidden="true" />
-                              <span className="hidden sm:inline">Regenerate</span>
-                            </button>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleCopyMessage(msg.id, msg.responseText || msg.originalText)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-page)] px-2 py-1 text-[11px] font-medium hover:bg-[var(--bg-elevated)] transition"
+                          title="Copy full response"
+                        >
+                          {copiedMsgId === msg.id ? (
+                            <>
+                              <Check className="h-3 w-3 text-emerald-600" aria-hidden="true" />
+                              <span>Copied</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3 w-3" aria-hidden="true" />
+                              <span className="hidden sm:inline">Copy</span>
+                            </>
                           )}
-                          <button
-                            type="button"
-                            onClick={() => handleCopyMessage(msg.id, msg.responseText || msg.originalText)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-page)] px-2 py-1 text-[11px] font-medium hover:bg-[var(--bg-elevated)] transition"
-                            title="Copy full response"
-                          >
-                            {copiedMsgId === msg.id ? (
-                              <>
-                                <Check className="h-3 w-3 text-emerald-600" aria-hidden="true" />
-                                <span>Copied</span>
-                              </>
-                            ) : (
-                              <>
-                                <Copy className="h-3 w-3" aria-hidden="true" />
-                                <span className="hidden sm:inline">Copy</span>
-                              </>
-                            )}
-                          </button>
-                          <VoicePlaybackControls
-                            text={msg.responseText || msg.originalText}
-                            languageCode={msg.responseLanguage || preferredLanguage}
-                            languages={languages}
-                          />
-                        </div>
-                      )}
+                        </button>
+                        <VoicePlaybackControls
+                          text={msg.responseText || msg.originalText}
+                          languageCode={msg.responseLanguage || preferredLanguage}
+                          languages={languages}
+                        />
+                      </div>
                     </div>
 
                     {/* Warnings */}
                     {msg.uncertaintyWarning && (
                       <div className="flex items-start gap-2 rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 p-3 text-xs text-amber-800 dark:text-amber-200">
-                        <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+                        <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
                         <span>{msg.uncertaintyWarning}</span>
                       </div>
                     )}
                     {msg.contradictionWarning && (
                       <div className="flex items-start gap-2 rounded-xl border border-orange-200 dark:border-orange-800 bg-orange-50 dark:bg-orange-950/40 p-3 text-xs text-orange-800 dark:text-orange-200">
-                        <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+                        <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" />
                         <span>{msg.contradictionWarning}</span>
                       </div>
                     )}
 
-                    {/* Answer Body (Streaming Stage / Single / Side-by-Side) */}
-                    {msg.isStreaming && !(msg.responseText || msg.originalText) ? (
-                      <div className="flex items-center gap-2.5 text-sm text-[var(--text-secondary)] py-1">
-                        <span className="h-4 w-4 animate-spin rounded-full border-2 border-blue-600 border-t-transparent" />
-                        <span>{streamStage || 'Preparing response...'}</span>
-                      </div>
-                    ) : msg.secondaryResponseText ? (
+                    {/* Answer Body (Single or Side-by-Side) */}
+                    {msg.secondaryResponseText ? (
                       <div className="grid gap-3 md:grid-cols-2">
                         <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-page)] p-3">
                           <p className="mb-1.5 text-[11px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400">
@@ -967,8 +805,7 @@ export default function ChatPage() {
                     {msg.simplifiedText && (
                       <div className="rounded-xl border border-blue-200 dark:border-blue-900 bg-blue-50/70 dark:bg-blue-950/30 p-3 text-xs space-y-1">
                         <p className="font-semibold text-blue-700 dark:text-blue-300 flex items-center gap-1">
-                          <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Plain-Language Summary</span>
+                          <Sparkles className="h-3.5 w-3.5" /> Plain-Language Summary
                         </p>
                         <MarkdownRenderer content={msg.simplifiedText} className="text-xs text-slate-700 dark:text-slate-200" />
                       </div>
@@ -977,77 +814,76 @@ export default function ChatPage() {
                     {/* Verified Source References */}
                     <SourceCitations sources={msg.sources} />
 
-                    {/* Live streaming indicator OR Feedback & Human Escalation Bar */}
-                    {msg.isStreaming ? (
-                      <div className="flex items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2.5 text-xs text-[var(--text-secondary)]">
-                        <span className="inline-flex items-center gap-2">
-                          <span className="h-2 w-2 rounded-full bg-blue-500 animate-pulse" />
-                          <span>{streamStage || 'Streaming response...'}</span>
-                        </span>
+                    {/* Feedback & Human Escalation Bar */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2.5 text-xs">
+                      <div className="flex items-center gap-1.5">
                         <button
                           type="button"
-                          onClick={handleStopGeneration}
-                          className="inline-flex items-center gap-1 rounded-lg border border-red-300 dark:border-red-800 px-2 py-0.5 text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
+                          onClick={() => handleFeedback(msg.id, 'HELPFUL', false)}
+                          className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 border transition ${
+                            fb?.rating === 'HELPFUL'
+                              ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                              : 'border-[var(--border-subtle)] hover:bg-[var(--bg-elevated)]'
+                          }`}
                         >
-                          <StopCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Stop</span>
+                          <ThumbsUp className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Helpful</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleFeedback(msg.id, 'NOT_HELPFUL', false)}
+                          className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 border transition ${
+                            fb?.rating === 'NOT_HELPFUL' && !fb?.reportedIncorrect
+                              ? 'border-amber-500 bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
+                              : 'border-[var(--border-subtle)] hover:bg-[var(--bg-elevated)]'
+                          }`}
+                        >
+                          <ThumbsDown className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Not helpful</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setReportTarget(msg)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2 py-1 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 transition"
+                        >
+                          <Flag className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Report</span>
                         </button>
                       </div>
-                    ) : (
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2.5 text-xs">
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => handleFeedback(msg.id, 'HELPFUL', false)}
-                            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 border transition ${
-                              fb?.rating === 'HELPFUL'
-                                ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
-                                : 'border-[var(--border-subtle)] hover:bg-[var(--bg-elevated)]'
-                            }`}
-                          >
-                            <ThumbsUp className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>Helpful</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleFeedback(msg.id, 'NOT_HELPFUL', false)}
-                            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 border transition ${
-                              fb?.rating === 'NOT_HELPFUL' && !fb?.reportedIncorrect
-                                ? 'border-amber-500 bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
-                                : 'border-[var(--border-subtle)] hover:bg-[var(--bg-elevated)]'
-                            }`}
-                          >
-                            <ThumbsDown className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>Not helpful</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setReportTarget(msg)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2 py-1 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 transition"
-                          >
-                            <Flag className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>Report</span>
-                          </button>
-                        </div>
 
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSupportTarget(msg);
-                            setSupportSubject('Clarification needed on verified response');
-                            setSupportDesc(msg.responseText?.slice(0, 300) || '');
-                          }}
-                          className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 hover:underline font-medium"
-                        >
-                          <LifeBuoy className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Escalate to Human Support</span>
-                        </button>
-                      </div>
-                    )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSupportTarget(msg);
+                          setSupportSubject('Clarification needed on verified response');
+                          setSupportDesc(msg.responseText?.slice(0, 300) || '');
+                        }}
+                        className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 hover:underline font-medium"
+                      >
+                        <LifeBuoy className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Escalate to Human Support</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
               );
             })
+          )}
+
+          {sending && (
+            <div className="flex justify-start">
+              <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 text-sm text-[var(--text-secondary)] flex items-center gap-3">
+                <span className="h-4 w-4 animate-spin rounded-full border-2 border-blue-600 border-t-transparent" />
+                <span>Thinking, routing knowledge sources, and formatting response...</span>
+                <button
+                  type="button"
+                  onClick={handleStopGeneration}
+                  className="inline-flex items-center gap-1 rounded-lg border border-red-300 dark:border-red-800 px-2 py-0.5 text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
+                >
+                  <StopCircle className="h-3.5 w-3.5" /> Stop
+                </button>
+              </div>
+            </div>
           )}
           <div ref={bottomRef} />
         </div>

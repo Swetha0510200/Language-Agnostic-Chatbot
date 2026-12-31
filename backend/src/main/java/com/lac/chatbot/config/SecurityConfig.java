@@ -3,7 +3,6 @@ package com.lac.chatbot.config;
 import com.lac.chatbot.security.JwtAuthenticationFilter;
 import com.lac.chatbot.security.RestAccessDeniedHandler;
 import com.lac.chatbot.security.RestAuthenticationEntryPoint;
-import jakarta.servlet.DispatcherType;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
@@ -55,7 +54,6 @@ public class SecurityConfig {
                 .accessDeniedHandler(accessDeniedHandler)
             )
             .authorizeHttpRequests(auth -> auth
-                .dispatcherTypeMatchers(DispatcherType.ASYNC).permitAll()
                 .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                 .requestMatchers("/api/health", "/api/auth/**", "/api/languages/public", "/api/faqs/public", "/api/system/status").permitAll()
                 .requestMatchers("/api/admin/**", "/api/documents/**").hasRole("ADMIN")

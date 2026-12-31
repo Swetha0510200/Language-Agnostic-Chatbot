@@ -8,19 +8,13 @@ A full-stack, role-secured final-year software engineering project built with **
 ## 1. Project Overview
 Users frequently search for official Education and Government Scholarship guidelines in regional or code-mixed languages (Tamil, Hindi, Telugu, Malayalam, Tanglish, Hinglish) while official PDFs are published primarily in English. **Language Agnostic Chatbot** combines automatic language & code-mix detection, hybrid semantic + lexical Retrieval-Augmented Generation (RAG), page-level PDF indexing, optional BHASHINI & LLM integration, and strict role-based security.
 
-### Intelligent Knowledge Routing (Ten Intent Pipelines)
+### Intelligent Knowledge Routing (Five Automated Pipelines)
 `KnowledgeRouterService` inspects each incoming query and conversation context to choose the right knowledge source without mixing irrelevant scholarship PDFs into general questions:
-1. **Verified Knowledge Base (`DOCUMENT_RAG` -> `VERIFIED` / `PARTIAL`)**: Scholarship, fellowship, education scheme, or uploaded-PDF queries route to the **Verified Local RAG** pipeline over the starter corpus of 10 official Government of India `.gov.in` PDFs (`knowledge-base/`) plus Admin-uploaded PDFs, showing exact document names, page numbers, and relevance scores.
-2. **Deterministic Mathematics (`MATHEMATICS` -> Instant Verified Result)**: Arithmetic expressions, square roots, percentages, and discounts (`What is 2 + 3?`, `₹800 with a 15% discount`) are evaluated deterministically by `MathEvaluationService` in <100 ms with step-by-step workings, while conceptual math problems route to the LLM math tutor.
-3. **Coding & Logical Reasoning (`CODING`, `LOGICAL_REASONING`)**: Programming, debugging, algorithm, Java (`Scanner` / `class Main`), Python, SQL, and syllogism queries receive concise code-first or proof-first answers.
-4. **General AI, Translation & Summarization (`GENERAL_AI`, `TRANSLATION`, `SUMMARIZATION`)**: Everyday knowledge, writing, science, career prep, and follow-up questions use configured local Ollama (`qwen3:4b`) or cloud LLM (`gemini`, `openai`, `groq`, or `openai-compatible`) with cross-chat personal memory (`/api/memory`) and strict `<think>` separation.
-5. **Current Web Search (`WEB_SEARCH` -> `EXTERNAL_SOURCE`)**: Time-sensitive or current-year queries route to **Tavily** or **Serper** (when `SEARCH_API_KEY` is set) or public **Wikipedia** fallback for encyclopedic topics, returning clickable source links.
-6. **Hybrid Multi-Source (`HYBRID_MULTI_SOURCE` -> `HYBRID`)**: Queries needing both verified scholarship guidelines and current updates combine document excerpts and web results while separating their origins.
-7. **Greeting / Assistant (`GREETING` -> `CONVERSATIONAL`)**: Greetings and introductions (`Hi, I am Swetha`) respond instantaneously and naturally without unnecessary PDF retrieval.
-
-### Real-Time SSE Streaming & Cross-Chat Memory
-- **Progressive Token Streaming (`POST /api/chat/ask/stream`)**: Emits live SSE `stage` (`routing`, `retrieving`, `thinking`, `streaming`), `delta`, and `complete` events, while filtering Ollama Qwen3 thinking blocks (`message.thinking`, `<think>...</think>`, and planning monologues) so only clean final answers stream to the UI. Stopping generation aborts both the browser `fetch` stream and the upstream Ollama HTTP stream.
-- **Persistent Personal Memory (`GET/POST/PUT/DELETE /api/memory`)**: Stores safe user preferences (e.g., preferred name, study goals) in MySQL (`user_memories`) across New Chats, automatically blocks sensitive keywords/IDs (passwords, Aadhaar, OTPs, 10–16 digit numbers), and can be viewed, added, or cleared from **Profile & Preferences**.
+1. **Verified Knowledge Base (`VERIFIED` / `PARTIAL`)**: Scholarship, fellowship, education scheme, or uploaded-PDF queries route to the existing **Verified Local RAG** pipeline over the starter corpus of 10 official Government of India `.gov.in` PDFs (`knowledge-base/`) plus Admin-uploaded PDFs, showing document names, page numbers, and relevance scores.
+2. **General AI Assistance (`GENERAL_AI`)**: Coding, programming, mathematics, writing, science, and general questions route cleanly to the configured LLM (`gemini`, `openai`, `groq`, or `openai-compatible`) with multi-turn conversation history—never attaching unrelated scholarship PDFs. If `LLM_API_KEY` is omitted or invalid, the app reports the missing/invalid configuration honestly without simulating AI answers.
+3. **Current Web Search (`EXTERNAL_SOURCE`)**: Current-event, news, or recent-year queries route to **Tavily** or **Serper** (when `SEARCH_API_KEY` is set) or public **Wikipedia** fallback, prioritizing `.gov.in`, `.nic.in`, `.edu`, and `.org` domains and returning clickable source links.
+4. **Hybrid Multi-Source (`HYBRID`)**: Questions needing both verified scholarship guidelines and current updates combine document excerpts and web results while clearly separating their origins.
+5. **Greeting / Assistant (`CONVERSATIONAL`)**: Greetings and pleasantries respond immediately in the detected or selected language without triggering document retrieval.
 
 ---
 
@@ -147,7 +141,7 @@ The backend defaults to **Ollama** locally (`http://localhost:11434`, model `qwe
 - **Local Ollama (Default — No API key required)**:
   1. Install Ollama and pull the model: `ollama pull qwen3:4b`
   2. Start Ollama (runs on `http://localhost:11434`)
-  3. Customize via `LLM_PROVIDER=ollama`, `LLM_BASE_URL=http://localhost:11434` (or `OLLAMA_BASE_URL`), `LLM_MODEL=qwen3:4b` (or `OLLAMA_MODEL`), `OLLAMA_NUM_CTX=2048`, `OLLAMA_NUM_PREDICT=2048`, `LLM_TEMPERATURE=0.25`, and `LLM_TIMEOUT_SECONDS=240`.
+  3. Customize via `LLM_PROVIDER=ollama`, `LLM_BASE_URL=http://localhost:11434` (or `OLLAMA_BASE_URL`), `LLM_MODEL=qwen3:4b` (or `OLLAMA_MODEL`), and `LLM_TIMEOUT_SECONDS=180`.
 - **Google Gemini**: `LLM_PROVIDER=gemini`, `LLM_API_KEY=<your-gemini-key>`, `LLM_MODEL=gemini-2.5-flash`
 - **OpenAI**: `LLM_PROVIDER=openai`, `LLM_API_KEY=<your-openai-key>`, `LLM_MODEL=gpt-4o-mini`
 - **Groq / OpenAI-Compatible**: `LLM_PROVIDER=groq` (or `openai-compatible` with `LLM_BASE_URL`), `LLM_API_KEY=<your-key>`, `LLM_MODEL=llama-3.3-70b-versatile`
@@ -173,41 +167,23 @@ Set `LLM_PROVIDER=none` to disable external/local LLMs and run strictly in **Ver
 
 ---
 
-## 8. Running Tests, Build & Database Backup
-
-### Automated Tests & Production Build
-- **Backend Unit & Integration Tests (`mvn test`)**:
+## 8. Running Tests & Production Build
+- **Backend Unit & Integration Tests:**
   ```bash
   cd backend
   mvn test
   ```
-  Verified suite: **12 tests passing, 0 failures** (`ChatAndAuthIntegrationTest`, `ContradictionDetectorServiceTest`, `KnowledgeRouterServiceTest`, `LanguageDetectionServiceTest`, `LlmAnswerServiceTest`, `MathEvaluationServiceTest`).
-- **Frontend Production Build (`npm run build`)**:
+- **Frontend Production Build:**
   ```bash
   cd frontend
   npm run build
   ```
-  Builds clean production assets into `frontend/dist/`.
-
-### MySQL Backup & Recovery
-Back up all users, conversations, memories, uploaded PDF metadata, and 313 indexed chunks safely:
-```bash
-mysqldump -u root -p --default-character-set=utf8mb4 language_agnostic_chatbot > lac_backup.sql
-```
-Restore from backup:
-```bash
-mysql -u root -p --default-character-set=utf8mb4 language_agnostic_chatbot < lac_backup.sql
-```
-Also back up uploaded PDF files from `APP_UPLOAD_DIR` (and starter PDFs in `knowledge-base/`).
 
 ---
 
-## 9. Tested Capabilities & Known Limitations
-- **Verified Working End-to-End with Live Ollama (`qwen3:4b`) + MySQL**:
-  - Auth, JWT, BCrypt, `ROLE_USER` / `ROLE_ADMIN` separation (`403 Forbidden` enforced), and MySQL persistence (`10` PDFs, `313` chunks preserved).
-  - SSE streaming (`/api/chat/ask/stream`), stop/cancel propagation, cross-chat persistent memory, conversation follow-ups, greetings, deterministic math (`< 100 ms`), logical reasoning, Java coding (`Scanner` + `class Main`), and PM-USP scholarship PDF RAG with exact page citations (`p.1`, `p.2`, `p.3`).
-  - Multilingual live Ollama responses verified for **English (`en`)**, **Tamil (`ta`)**, and **Hindi (`hi`)** without thinking-tag leakage.
-- **CPU Inference Latency & Indic Script Token Limits (`te` / `ml`)**: On CPU-only laptops (without dedicated GPU VRAM), `qwen3:4b` generates ~10–12 tokens/sec (`~15–120s` per query depending on complexity). **Telugu (`te`)** and **Malayalam (`ml`)** are accurately detected at input (`LanguageDetectionService`), but high subword token fragmentation in `qwen3:4b` caused internal `<think>` reasoning to hit the `2048` token ceiling (`EMPTY_RESPONSE`), so the backend returned an honest `UNVERIFIED` notice instead of corrupted text. Configuring a BHASHINI ULCA key or cloud LLM resolves Telugu/Malayalam generation.
-- **Image Understanding on Text-Only Models**: `qwen3:4b` has no vision encoder; image upload checks `/api/tags` and returns `VISION_MODEL_NOT_CONFIGURED` until `OLLAMA_VISION_MODEL` (e.g., `qwen2.5vl:3b` or `llava`) is pulled and set (live vision model inference not tested without the vision model).
-- **Web Search API & Browser Voice Hardware**: Live real-time search requires setting `SEARCH_PROVIDER=tavily|serper` and `SEARCH_API_KEY` (untested without API key; encyclopedic Wikipedia fallback is active). Browser Web Speech STT/TTS depends on Chromium browser APIs and OS voice packs and requires manual microphone/audio testing on target hardware.
+## 9. Known Limitations
+- **Image Understanding on Text-Only Models**: `qwen3:4b` has no vision encoder; image upload checks `/api/tags` and returns a setup message until `OLLAMA_VISION_MODEL` (e.g. `qwen2.5vl:3b` or `llava`) is pulled and set.
+- **CPU Inference Speed**: Running `qwen3:4b` on CPU RAM without GPU VRAM typically takes ~30–120 seconds per turn depending on prompt length.
+- **Browser Voice Support**: Web Speech Recognition (`SpeechRecognition`) and Text-to-Speech (`speechSynthesis`) depend on the user's browser and OS voice packs (Chromium-based browsers provide the broadest support; regional Indic TTS voices may require installing OS language packs or configuring BHASHINI TTS).
+- **Neural Cross-Language Translation**: Full neural translation of long English PDF paragraphs into Tamil/Hindi/Telugu/Malayalam requires configuring `BHASHINI_*` or `LLM_*` credentials; otherwise, the system clearly displays a configuration notice alongside the verified source content rather than producing broken translations.
 - **Scanned Image-Only PDFs**: PDFs without embedded selectable text layers require OCR pre-processing before upload.

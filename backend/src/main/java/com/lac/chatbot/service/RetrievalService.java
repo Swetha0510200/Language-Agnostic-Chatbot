@@ -114,21 +114,6 @@ public class RetrievalService {
                     && (searchable.contains("fresh") || searchable.contains("new scholarship"))) {
                 hybridScore = Math.min(0.99, hybridScore + 0.08);
             }
-            if ((normalizedQuery.contains("amount") || normalizedQuery.contains("year") || normalizedQuery.contains("rate") || normalizedQuery.contains("rupee"))
-                    && (searchable.contains("12,000") || searchable.contains("20,000") || searchable.contains("rate of scholarship") || searchable.contains("per annum"))) {
-                hybridScore = Math.min(0.99, hybridScore + 0.14);
-                if (searchable.contains("graduation level") || searchable.contains("postgraduation") || searchable.contains("12,000")) {
-                    hybridScore = Math.min(0.99, hybridScore + 0.08);
-                }
-            }
-            if ((normalizedQuery.contains("eligib") || normalizedQuery.contains("criteria") || normalizedQuery.contains("who can"))
-                    && (searchable.contains("80th") || searchable.contains("percentile") || searchable.contains("4.5 lakh") || searchable.contains("family income"))) {
-                hybridScore = Math.min(0.99, hybridScore + 0.12);
-            }
-            String trimmedContent = chunk.getContent() != null ? chunk.getContent().trim() : "";
-            if (!trimmedContent.isEmpty() && Character.isLowerCase(trimmedContent.charAt(0))) {
-                hybridScore = Math.max(0.0, hybridScore - 0.05);
-            }
 
             if (hybridScore > 0.18 && lexicalScore >= 0.14) {
                 scored.add(new RetrievedItem(
@@ -177,20 +162,10 @@ public class RetrievalService {
 
         scored.sort((a, b) -> Double.compare(b.score(), a.score()));
         List<RetrievedItem> deduplicated = new ArrayList<>();
-        Map<String, Integer> docPageCounts = new HashMap<>();
-        Set<String> seenTextFingerprints = new HashSet<>();
+        Set<String> seenDocPages = new HashSet<>();
         for (RetrievedItem item : scored) {
-            String fingerprint = item.content() == null ? "" : item.content().replaceAll("\\s+", " ").trim();
-            if (fingerprint.length() > 110) {
-                fingerprint = fingerprint.substring(0, 110);
-            }
-            if (!seenTextFingerprints.add(fingerprint)) {
-                continue;
-            }
-            String pageKey = item.sourceType() + ":" + item.documentId() + ":" + item.pageNumber();
-            int countOnPage = docPageCounts.getOrDefault(pageKey, 0);
-            if (countOnPage < 2) {
-                docPageCounts.put(pageKey, countOnPage + 1);
+            String key = item.sourceType() + ":" + item.documentId() + ":" + item.pageNumber();
+            if (seenDocPages.add(key)) {
                 deduplicated.add(item);
                 if (deduplicated.size() >= topK) break;
             }

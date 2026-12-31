@@ -1,5 +1,5 @@
 server:
-  port: ${SERVER_PORT:8080}
+  port: ${PORT:${SERVER_PORT:8080}}
 
 spring:
   application:
@@ -45,10 +45,7 @@ app:
     model: ${LLM_MODEL:${OLLAMA_MODEL:qwen3:4b}}
     vision-model: ${OLLAMA_VISION_MODEL:}
     base-url: ${LLM_BASE_URL:${OLLAMA_BASE_URL:http://localhost:11434}}
-    timeout-seconds: ${LLM_TIMEOUT_SECONDS:240}
-    num-ctx: ${OLLAMA_NUM_CTX:2048}
-    num-predict: ${OLLAMA_NUM_PREDICT:2048}
-    temperature: ${LLM_TEMPERATURE:0.25}
+    timeout-seconds: ${LLM_TIMEOUT_SECONDS:180}
   search:
     provider: ${SEARCH_PROVIDER:auto}
     api-key: ${SEARCH_API_KEY:}

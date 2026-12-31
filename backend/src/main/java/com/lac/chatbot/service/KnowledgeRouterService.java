@@ -7,20 +7,18 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * Intelligent lightweight Intent & Knowledge Router.
- * Classifies queries into specific routes so general AI, coding, mathematics, and logic questions
- * never trigger unrelated scholarship PDF retrieval.
+ * Intelligent Knowledge Router that selects the appropriate pipeline for a query:
+ * - GREETING: Conversational greetings and pleasantries
+ * - DOCUMENT_RAG: Scholarship, fellowship, education scheme, or PDF-specific queries
+ * - WEB_SEARCH: Current/real-time external queries (news, latest events, prices, weather)
+ * - HYBRID_MULTI_SOURCE: Queries needing both verified PDF guidelines and current/external info
+ * - GENERAL_AI: General knowledge, coding, math, writing, conceptual questions (never attaches irrelevant scholarship PDFs)
  */
 @Service
 public class KnowledgeRouterService {
 
     public enum KnowledgeRoute {
         GREETING,
-        MATHEMATICS,
-        CODING,
-        LOGICAL_REASONING,
-        TRANSLATION,
-        SUMMARIZATION,
         DOCUMENT_RAG,
         WEB_SEARCH,
         HYBRID_MULTI_SOURCE,
@@ -31,30 +29,22 @@ public class KnowledgeRouterService {
             "scholarship", "fellowship", "stipend", "pm-usp", "pmusp", "pm-usha", "pmusha",
             "csss", "nsp", "national scholarship portal", "ugc", "aicte", "sjsgc",
             "pragati", "saksham", "swanath", "ishaan uday", "ishan uday", "single girl child",
-            "vidyanjali", "uploaded document", "scheme guidelines", "nodal officer",
-            "income ceiling", "bonafide", "aadhaar seeding", "pfms", "dbt", "renewal of scholarship",
+            "vidyanjali", "pdf", "uploaded document", "scheme guidelines", "nodal officer",
+            "income ceiling", "tuition fee", "bonafide", "marksheet", "caste certificate",
+            "domicile", "aadhaar seeding", "pfms", "dbt", "renewal of scholarship",
             "உதவித்தொகை", "फेलोशिप", "छात्रवृत्ति", "ఉపకార", "സ്കോളർഷിപ്പ്"
     );
 
-    private static final Set<String> CODING_KEYWORDS = Set.of(
-            "write a program", "write program", "write code", "java program", "python program",
-            "c program", "c++ program", "javascript", "typescript", "sql query", "mysql query",
-            "binary search", "linked list", "two pointers", "sorting", "recursion", "scanner",
-            "program to", "coding", "code for", "debug", "compiler error", "syntax error",
-            "exception", "palindrome", "fibonacci", "prime number", "reverse a number",
-            "reverse an array", "implement ", "function to", "algorithm"
-    );
-
-    private static final Set<String> MATH_KEYWORDS = Set.of(
-            "calculate", "solve", "compute", "evaluate", "discount", "percentage", "percent",
-            "arithmetic", "algebra", "equation", "calculus", "integral", "derivative",
-            "matrix", "probability", "theorem", "pythagoras", "factorial", "average", "ratio",
-            "simple interest", "compound interest", "aptitude", "profit", "loss"
-    );
-
-    private static final Set<String> LOGIC_KEYWORDS = Set.of(
-            "all ", "some ", "conclude", "conclusion", "syllogism", "deduce", "logical",
-            "true or false", "if and only if", "implies", "reasoning puzzle"
+    private static final Set<String> GENERAL_CODING_MATH_KEYWORDS = Set.of(
+            "java", "python", "javascript", "typescript", "react", "spring boot", "sql",
+            "mysql", "html", "css", "algorithm", "data structure", "binary search",
+            "linked list", "sorting", "recursion", "oop", "polymorphism", "inheritance",
+            "code", "coding", "program", "function", "debug", "compile", "syntax",
+            "math", "mathematics", "equation", "algebra", "calculus", "integral",
+            "derivative", "matrix", "probability", "theorem", "pythagoras", "factorial",
+            "write a poem", "write an essay", "essay on", "draft an email", "story about",
+            "photosynthesis", "gravity", "quantum", "solar system", "newton", "relativity",
+            "artificial intelligence", "machine learning", "neural network", "explain what is"
     );
 
     private static final Set<String> CURRENT_INFO_KEYWORDS = Set.of(
@@ -66,11 +56,9 @@ public class KnowledgeRouterService {
     );
 
     private final GreetingService greetingService;
-    private final MathEvaluationService mathEvaluationService;
 
-    public KnowledgeRouterService(GreetingService greetingService, MathEvaluationService mathEvaluationService) {
+    public KnowledgeRouterService(GreetingService greetingService) {
         this.greetingService = greetingService;
-        this.mathEvaluationService = mathEvaluationService;
     }
 
     public KnowledgeRoute decideRoute(String rawQuery, String expandedQuery, List<String> recentUserTurns) {
@@ -78,53 +66,35 @@ public class KnowledgeRouterService {
             return KnowledgeRoute.GREETING;
         }
 
-        if (mathEvaluationService.tryEvaluate(rawQuery).isPresent()) {
-            return KnowledgeRoute.MATHEMATICS;
-        }
-
-        String lower = rawQuery != null ? rawQuery.toLowerCase(Locale.ROOT).trim() : "";
-        String combinedCurrent = (lower + " " + (expandedQuery != null ? expandedQuery : "")).toLowerCase(Locale.ROOT);
+        String combinedCurrent = ((rawQuery != null ? rawQuery : "") + " " + (expandedQuery != null ? expandedQuery : ""))
+                .toLowerCase(Locale.ROOT);
         String historyJoined = recentUserTurns != null ? String.join(" ", recentUserTurns).toLowerCase(Locale.ROOT) : "";
 
         boolean explicitDocIntent = containsAny(combinedCurrent, DOCUMENT_DOMAIN_KEYWORDS);
-        boolean codingIntent = containsAny(combinedCurrent, CODING_KEYWORDS);
-        boolean mathIntent = containsAny(combinedCurrent, MATH_KEYWORDS);
-        boolean logicIntent = (lower.contains("conclude") || lower.contains("therefore") || lower.contains("can we conclude"))
-                && containsAny(" " + lower + " ", LOGIC_KEYWORDS);
-        boolean translateIntent = lower.startsWith("translate ") || lower.contains("translate this") || lower.contains("translate into");
-        boolean summarizeIntent = (lower.startsWith("summarize") || lower.startsWith("summarise") || lower.contains("summary of"))
-                && !explicitDocIntent;
+        boolean codingOrGeneralIntent = containsAny(combinedCurrent, GENERAL_CODING_MATH_KEYWORDS);
         boolean currentInfoIntent = containsAny(combinedCurrent, CURRENT_INFO_KEYWORDS);
 
-        boolean followUpDocContext = !codingIntent && !mathIntent && !logicIntent
+        // If the current question is an ambiguous follow-up (e.g. "what is the income limit?")
+        // and the recent conversation was about scholarships/documents, inherit document intent.
+        boolean followUpDocContext = !codingOrGeneralIntent
                 && recentUserTurns != null && !recentUserTurns.isEmpty()
                 && containsAny(historyJoined, DOCUMENT_DOMAIN_KEYWORDS)
                 && isLikelyFollowUp(rawQuery);
 
         boolean hasDocSignal = explicitDocIntent || followUpDocContext;
 
-        if (codingIntent && !explicitDocIntent) {
-            return KnowledgeRoute.CODING;
-        }
-        if (mathIntent && !explicitDocIntent) {
-            return KnowledgeRoute.MATHEMATICS;
-        }
-        if (logicIntent && !explicitDocIntent) {
-            return KnowledgeRoute.LOGICAL_REASONING;
-        }
-        if (translateIntent && !explicitDocIntent) {
-            return KnowledgeRoute.TRANSLATION;
-        }
-        if (summarizeIntent) {
-            return KnowledgeRoute.SUMMARIZATION;
+        if (codingOrGeneralIntent && !explicitDocIntent) {
+            return currentInfoIntent ? KnowledgeRoute.WEB_SEARCH : KnowledgeRoute.GENERAL_AI;
         }
 
         if (hasDocSignal && currentInfoIntent) {
             return KnowledgeRoute.HYBRID_MULTI_SOURCE;
         }
+
         if (hasDocSignal) {
             return KnowledgeRoute.DOCUMENT_RAG;
         }
+
         if (currentInfoIntent) {
             return KnowledgeRoute.WEB_SEARCH;
         }

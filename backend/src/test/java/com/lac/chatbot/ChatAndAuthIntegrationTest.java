@@ -250,7 +250,7 @@ class ChatAndAuthIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.title").value("Renamed Session"));
 
-        // 15. Deterministic math evaluation (percentage & discount) works instantly even when LLM is disabled
+        // 15. Deterministic math evaluation works even when LLM is disabled
         mockMvc.perform(post("/api/chat/ask")
                         .header("Authorization", "Bearer " + userToken)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -262,61 +262,6 @@ class ChatAndAuthIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.verificationStatus").value("GENERAL_AI"))
                 .andExpect(jsonPath("$.responseText").value(org.hamcrest.Matchers.containsString("360")));
-
-        mockMvc.perform(post("/api/chat/ask")
-                        .header("Authorization", "Bearer " + userToken)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of(
-                                "conversationId", convId,
-                                "message", "₹800 with a 15% discount",
-                                "preferredLanguage", "en"
-                        ))))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.verificationStatus").value("GENERAL_AI"))
-                .andExpect(jsonPath("$.responseText").value(org.hamcrest.Matchers.containsString("680")));
-
-        // 15b. Cross-session persistent user memory capture, CRUD & sensitive data filter
-        mockMvc.perform(post("/api/chat/ask")
-                        .header("Authorization", "Bearer " + userToken)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of(
-                                "message", "Hii, I am Swetha",
-                                "preferredLanguage", "en"
-                        ))))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.responseText").value(org.hamcrest.Matchers.containsString("Swetha")));
-
-        mockMvc.perform(get("/api/memory")
-                        .header("Authorization", "Bearer " + userToken))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$[0].key").value("preferred_name"))
-                .andExpect(jsonPath("$[0].value").value("Swetha"));
-
-        mockMvc.perform(post("/api/memory")
-                        .header("Authorization", "Bearer " + userToken)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of(
-                                "key", "secret",
-                                "value", "my password is 123456"
-                        ))))
-                .andExpect(status().isBadRequest());
-
-        // 15c. SSE streaming endpoint returns delta and complete events
-        MvcResult sseInit = mockMvc.perform(post("/api/chat/ask/stream")
-                        .header("Authorization", "Bearer " + userToken)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of(
-                                "message", "What is 2 + 3?",
-                                "preferredLanguage", "en"
-                        ))))
-                .andExpect(request().asyncStarted())
-                .andReturn();
-        sseInit.getAsyncResult(5000);
-        MvcResult sseRes = mockMvc.perform(asyncDispatch(sseInit))
-                .andExpect(status().isOk())
-                .andReturn();
-        assertThat(sseRes.getResponse().getContentAsString()).contains("event:complete");
-        assertThat(sseRes.getResponse().getContentAsString()).contains("5");
 
         // 16. Private user attachment extraction & vision honesty check (without touching Admin KB)
         MockMultipartFile userNote = new MockMultipartFile(
@@ -346,7 +291,7 @@ class ChatAndAuthIntegrationTest {
         mockMvc.perform(delete("/api/user/conversations")
                         .header("Authorization", "Bearer " + userToken))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.deletedCount").value(3));
+                .andExpect(jsonPath("$.deletedCount").value(1));
     }
 
     private byte[] createSamplePdf(String text) throws Exception {

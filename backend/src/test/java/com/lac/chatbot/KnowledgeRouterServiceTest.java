@@ -3,7 +3,6 @@ package com.lac.chatbot;
 import com.lac.chatbot.service.GreetingService;
 import com.lac.chatbot.service.KnowledgeRouterService;
 import com.lac.chatbot.service.KnowledgeRouterService.KnowledgeRoute;
-import com.lac.chatbot.service.MathEvaluationService;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -12,8 +11,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class KnowledgeRouterServiceTest {
 
-    private final KnowledgeRouterService router =
-            new KnowledgeRouterService(new GreetingService(), new MathEvaluationService());
+    private final KnowledgeRouterService router = new KnowledgeRouterService(new GreetingService());
 
     @Test
     void routesGreetingsToGreeting() {
@@ -24,18 +22,12 @@ class KnowledgeRouterServiceTest {
     }
 
     @Test
-    void routesCodingMathLogicAndGeneralQuestionsWithoutScholarshipContext() {
+    void routesCodingMathAndGeneralQuestionsWithoutScholarshipContext() {
         assertThat(router.decideRoute(
                 "Explain binary search in Python",
                 "Explain binary search in Python",
                 List.of("Tell me about PM-USP scholarship")
-        )).isEqualTo(KnowledgeRoute.CODING);
-
-        assertThat(router.decideRoute(
-                "Write a Java program to reverse a number",
-                "Write a Java program to reverse a number",
-                List.of()
-        )).isEqualTo(KnowledgeRoute.CODING);
+        )).isEqualTo(KnowledgeRoute.GENERAL_AI);
 
         assertThat(router.decideRoute(
                 "How does photosynthesis work?",
@@ -47,19 +39,7 @@ class KnowledgeRouterServiceTest {
                 "Solve the quadratic equation x^2 - 5x + 6 = 0",
                 "Solve the quadratic equation x^2 - 5x + 6 = 0",
                 List.of()
-        )).isEqualTo(KnowledgeRoute.MATHEMATICS);
-
-        assertThat(router.decideRoute(
-                "₹800 with a 15% discount",
-                "₹800 with a 15% discount",
-                List.of()
-        )).isEqualTo(KnowledgeRoute.MATHEMATICS);
-
-        assertThat(router.decideRoute(
-                "All roses are flowers. Some flowers fade quickly. Can we conclude all roses fade quickly?",
-                "All roses are flowers. Some flowers fade quickly. Can we conclude all roses fade quickly?",
-                List.of()
-        )).isEqualTo(KnowledgeRoute.LOGICAL_REASONING);
+        )).isEqualTo(KnowledgeRoute.GENERAL_AI);
     }
 
     @Test

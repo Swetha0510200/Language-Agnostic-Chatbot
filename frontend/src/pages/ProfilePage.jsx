@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Brain, CheckCircle2, KeyRound, Plus, Save, ShieldAlert, Trash2 } from 'lucide-react';
+import { CheckCircle2, KeyRound, Save, ShieldAlert, Trash2, UserCheck } from 'lucide-react';
 import api from '../api/client';
 import AppShell from '../components/AppShell';
 import { useAuth } from '../context/AuthContext';
@@ -9,8 +9,6 @@ export default function ProfilePage() {
   const { user, updateUserState } = useAuth();
   const { preference, setPreference, systemDark } = useTheme();
   const [languages, setLanguages] = useState([]);
-  const [memories, setMemories] = useState([]);
-  const [newMemory, setNewMemory] = useState({ memoryKey: '', memoryValue: '' });
   const [profile, setProfile] = useState({
     fullName: user?.fullName || '',
     preferredLanguageCode: user?.preferredLanguageCode || 'en',
@@ -22,53 +20,9 @@ export default function ProfilePage() {
   const [errorMsg, setErrorMsg] = useState('');
   const [saving, setSaving] = useState(false);
 
-  const loadMemories = () => {
-    api.get('/memory').then((res) => setMemories(res.data || [])).catch(() => {});
-  };
-
   useEffect(() => {
     api.get('/languages/public').then((res) => setLanguages(res.data)).catch(() => {});
-    loadMemories();
   }, []);
-
-  const handleAddMemory = async (e) => {
-    e.preventDefault();
-    if (!newMemory.memoryKey.trim() || !newMemory.memoryValue.trim()) return;
-    setStatusMsg('');
-    setErrorMsg('');
-    try {
-      await api.post('/memory', {
-        key: newMemory.memoryKey.trim(),
-        value: newMemory.memoryValue.trim(),
-      });
-      setNewMemory({ memoryKey: '', memoryValue: '' });
-      loadMemories();
-      setStatusMsg('Personal memory saved.');
-    } catch (err) {
-      setErrorMsg(err.friendlyMessage || 'Could not save personal memory.');
-    }
-  };
-
-  const handleDeleteMemory = async (id) => {
-    try {
-      await api.delete(`/memory/${id}`);
-      setMemories((prev) => prev.filter((m) => m.id !== id));
-      setStatusMsg('Memory item deleted.');
-    } catch (err) {
-      setErrorMsg(err.friendlyMessage || 'Could not delete memory item.');
-    }
-  };
-
-  const handleClearMemories = async () => {
-    if (!window.confirm('Erase all saved personal memory facts?')) return;
-    try {
-      await api.delete('/memory');
-      setMemories([]);
-      setStatusMsg('All saved personal memories cleared.');
-    } catch (err) {
-      setErrorMsg(err.friendlyMessage || 'Could not clear memories.');
-    }
-  };
 
   const handleSaveProfile = async (e) => {
     e.preventDefault();
@@ -273,83 +227,6 @@ export default function ProfilePage() {
               <span>{saving ? 'Saving...' : 'Save Preferences'}</span>
             </button>
           </form>
-
-          <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 space-y-4 shadow-xs">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-base font-semibold">
-                <Brain className="h-5 w-5 text-blue-600" aria-hidden="true" />
-                <span>Saved Personal Memory (Cross-Chat)</span>
-              </div>
-              {memories.length > 0 && (
-                <button
-                  type="button"
-                  onClick={handleClearMemories}
-                  className="text-xs font-medium text-red-600 hover:underline"
-                >
-                  Clear All Memory
-                </button>
-              )}
-            </div>
-            <p className="text-xs text-[var(--text-secondary)]">
-              Safe preferences remembered across New Chats (such as your preferred name or study focus). Sensitive items like passwords, Aadhaar, or OTPs are automatically blocked.
-            </p>
-
-            {memories.length === 0 ? (
-              <p className="rounded-xl border border-dashed border-[var(--border-subtle)] p-3 text-xs text-[var(--text-secondary)]">
-                No personal memory facts saved yet. Introduce yourself in chat (e.g. &quot;Hi, I am Swetha&quot;) or add a fact below.
-              </p>
-            ) : (
-              <div className="space-y-2">
-                {memories.map((mem) => (
-                  <div
-                    key={mem.id}
-                    className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-page)] px-3.5 py-2.5 text-sm"
-                  >
-                    <div className="min-w-0">
-                      <span className="text-xs font-semibold uppercase tracking-wide text-blue-600 dark:text-blue-400">
-                        {mem.key}
-                      </span>
-                      <p className="truncate text-sm">{mem.value}</p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteMemory(mem.id)}
-                      className="rounded-lg p-1.5 text-slate-400 hover:text-red-500 transition"
-                      aria-label={`Delete memory ${mem.key}`}
-                    >
-                      <Trash2 className="h-4 w-4" aria-hidden="true" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            <form onSubmit={handleAddMemory} className="grid gap-2 sm:grid-cols-[1fr_1.5fr_auto] pt-1">
-              <input
-                type="text"
-                value={newMemory.memoryKey}
-                onChange={(e) => setNewMemory((p) => ({ ...p, memoryKey: e.target.value }))}
-                placeholder="Key (e.g. study_goal)"
-                aria-label="Memory key"
-                className="rounded-xl border border-slate-300 dark:border-slate-700 bg-[var(--bg-page)] px-3 py-2 text-sm"
-              />
-              <input
-                type="text"
-                value={newMemory.memoryValue}
-                onChange={(e) => setNewMemory((p) => ({ ...p, memoryValue: e.target.value }))}
-                placeholder="Value (e.g. Java Spring Boot interview prep)"
-                aria-label="Memory value"
-                className="rounded-xl border border-slate-300 dark:border-slate-700 bg-[var(--bg-page)] px-3 py-2 text-sm"
-              />
-              <button
-                type="submit"
-                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 dark:bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:opacity-90 transition"
-              >
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Add</span>
-              </button>
-            </form>
-          </div>
 
           <div className="rounded-2xl border border-red-200 dark:border-red-900/60 bg-[var(--bg-surface)] p-6 space-y-3 shadow-xs">
             <div className="flex items-center gap-2 text-base font-semibold text-red-700 dark:text-red-400">

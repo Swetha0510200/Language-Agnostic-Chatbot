@@ -15,12 +15,9 @@
 |  SecurityConfig + JwtAuthenticationFilter + Role-Based Auth       |
 |  Controllers -> Services -> Spring Data JPA Repositories          |
 |                                                                   |
-|  RAG, Streaming & Multilingual Pipeline:                           |
+|  RAG & Multilingual Pipeline:                                     |
 |  - GreetingService (Natural conversational greetings)             |
-|  - KnowledgeRouterService (10 intents: GREETING/MATH/CODING/LOGIC/|
-|    TRANSLATION/SUMMARIZATION/DOCUMENT_RAG/WEB_SEARCH/HYBRID/GEN)  |
-|  - MathEvaluationService (Instant arithmetic/percentage/discount) |
-|  - UserMemoryService (Cross-chat memory with secret filtering)    |
+|  - KnowledgeRouterService (Routes GREETING / GENERAL_AI / RAG / WEB)|
 |  - LanguageDetectionService (Unicode script + code-mix heuristics)|
 |  - MixedLanguageService (100+ EN/TA/HI/TE/ML & code-mix glossary) |
 |  - BhashiniService (ULCA/Dhruva NMT, ASR, TTS + pipeline cache)   |
@@ -28,7 +25,7 @@
 |  - DocumentProcessingService (PDFBox 3.0.5 + SHA-256 dedup)       |
 |  - RetrievalService (Hybrid Semantic + BM25/IDF + QueryCache)     |
 |  - ContradictionDetectorService (Cross-document conflict checks)  |
-|  - LlmAnswerService (SSE Streaming + Qwen3 thinking isolation)    |
+|  - LlmAnswerService (Ollama Qwen3:4B / Gemini / OpenAI / Local RAG) |
 |  - WebSearchService (Tavily / Serper / Wikipedia public fallback) |
 +---------------------------------+---------------------------------+
                                   | JDBC / Hibernate
@@ -36,7 +33,7 @@
 +-------------------------------------------------------------------+
 |                   MySQL / MariaDB (utf8mb4)                       |
 |  roles, users, user_roles, supported_languages, conversations,    |
-|  messages, user_memories, knowledge_documents, document_chunks,   |
+|  messages, knowledge_documents, document_chunks (embeddings),     |
 |  feedback, support_requests, activity_logs, faq_entries,          |
 |  chatbot_settings                                                 |
 +-------------------------------------------------------------------+
@@ -60,18 +57,14 @@
 - `PUT /api/user/profile` — Update name, primary language, and optional comparison language
 - `POST /api/user/password` — Change password (verifies current BCrypt hash)
 
-### Multilingual Chat, SSE Streaming & Personal Memory
-- `POST /api/chat/ask` — Submit synchronous text/voice query; returns `MessageDto`.
-- `POST /api/chat/ask/stream` — Server-Sent Events (`text/event-stream`) endpoint streaming `stage` (`routing`, `retrieving`, `thinking`, `streaming`), progressive `delta` tokens, and final persisted `complete` `MessageDto` with abort/cancellation propagation to Ollama.
+### Multilingual Chat & History
+- `POST /api/chat/ask` — Submit text/voice query; returns assistant `MessageDto` with detected language, confidence score, `responseTimeMs`, verification status (`VERIFIED`, `PARTIAL`, `HYBRID`, `CONVERSATIONAL`, `EXTERNAL_SOURCE`, `GENERAL_AI`, `UNVERIFIED`), uncertainty/contradiction warnings, simplified summary, optional side-by-side translation, and page-level source citations
 - `GET /api/chat/conversations?q=` — List or search current user's conversations
 - `POST /api/chat/conversations` — Create a new conversation
 - `GET /api/chat/conversations/{id}` — Load messages (enforces ownership)
 - `PUT /api/chat/conversations/{id}` — Rename or update conversation languages
 - `DELETE /api/chat/conversations/{id}` — Delete conversation (enforces ownership)
 - `GET /api/chat/conversations/{id}/export` — Download conversation as Markdown (`.md`)
-- `POST /api/chat/extract-attachment` — Extract text from transient private user PDF/TXT/MD/CSV/JSON files without altering Admin KB
-- `POST /api/chat/analyze-image` — Analyze image when `OLLAMA_VISION_MODEL` is configured (returns `VISION_MODEL_NOT_CONFIGURED` honestly otherwise)
-- `GET /api/memory` / `POST /api/memory` / `PUT /api/memory/{id}` / `DELETE /api/memory/{id}` / `DELETE /api/memory` — View, add, edit, or delete cross-chat personal memories (passwords/Aadhaar/OTPs blocked)
 
 ### Speech, Feedback & Support Escalation
 - `POST /api/speech/transcribe` — BHASHINI ASR integration (falls back cleanly to browser Web Speech Recognition notice when unconfigured)

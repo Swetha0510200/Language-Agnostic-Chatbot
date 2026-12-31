@@ -88,10 +88,7 @@ public class AppProperties {
         private String model = "qwen3:4b";
         private String visionModel = "";
         private String baseUrl = "http://localhost:11434";
-        private int timeoutSeconds = 240;
-        private int numCtx = 2048;
-        private int numPredict = 2048;
-        private double temperature = 0.25;
+        private int timeoutSeconds = 180;
 
         public boolean isConfigured() {
             if (provider == null || provider.isBlank() || "none".equalsIgnoreCase(provider.trim())) {
@@ -115,12 +112,6 @@ public class AppProperties {
         public void setBaseUrl(String baseUrl) { this.baseUrl = baseUrl; }
         public int getTimeoutSeconds() { return timeoutSeconds; }
         public void setTimeoutSeconds(int timeoutSeconds) { this.timeoutSeconds = timeoutSeconds; }
-        public int getNumCtx() { return numCtx; }
-        public void setNumCtx(int numCtx) { this.numCtx = numCtx; }
-        public int getNumPredict() { return numPredict; }
-        public void setNumPredict(int numPredict) { this.numPredict = numPredict; }
-        public double getTemperature() { return temperature; }
-        public void setTemperature(double temperature) { this.temperature = temperature; }
     }
 
     public static class Search {

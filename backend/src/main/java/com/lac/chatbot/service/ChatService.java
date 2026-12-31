@@ -10,26 +10,16 @@ import com.lac.chatbot.entity.User;
 import com.lac.chatbot.exception.ResourceNotFoundException;
 import com.lac.chatbot.repository.ConversationRepository;
 import com.lac.chatbot.repository.MessageRepository;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionTemplate;
-import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 @Service
 public class ChatService {
-
-    private static final Logger log = LoggerFactory.getLogger(ChatService.class);
 
     private final ConversationRepository conversationRepository;
     private final MessageRepository messageRepository;
@@ -48,8 +38,6 @@ public class ChatService {
     private final ActivityLogService activityLogService;
     private final MathEvaluationService mathEvaluationService;
     private final DocumentProcessingService documentProcessingService;
-    private final UserMemoryService userMemoryService;
-    private final TransactionTemplate transactionTemplate;
     private final ObjectMapper objectMapper;
 
     public ChatService(
@@ -70,8 +58,6 @@ public class ChatService {
             ActivityLogService activityLogService,
             MathEvaluationService mathEvaluationService,
             DocumentProcessingService documentProcessingService,
-            UserMemoryService userMemoryService,
-            PlatformTransactionManager transactionManager,
             ObjectMapper objectMapper
     ) {
         this.conversationRepository = conversationRepository;
@@ -91,8 +77,6 @@ public class ChatService {
         this.activityLogService = activityLogService;
         this.mathEvaluationService = mathEvaluationService;
         this.documentProcessingService = documentProcessingService;
-        this.userMemoryService = userMemoryService;
-        this.transactionTemplate = new TransactionTemplate(transactionManager);
         this.objectMapper = objectMapper;
     }
 
@@ -209,118 +193,9 @@ public class ChatService {
         return md.toString();
     }
 
-    private record PreparedChatContext(
-            Long userId,
-            String userEmail,
-            Long conversationId,
-            boolean firstTurn,
-            String rawQuestion,
-            LanguageDetectionService.DetectionResult detected,
-            String translatedQueryText,
-            String expandedQuery,
-            String contextQuery,
-            String targetLang,
-            String targetLangName,
-            String secondaryLang,
-            boolean memoryAllowed,
-            String memoryBlock,
-            List<LlmAnswerService.ChatTurn> historyTurns,
-            List<String> recentUserTexts,
-            Message.InputMode inputMode,
-            String attachmentName,
-            String attachmentText,
-            boolean simplifyRequested
-    ) {}
-
+    @Transactional
     public MessageDto askQuestion(Long userId, ChatAskRequest request) {
         long startMs = System.currentTimeMillis();
-        PreparedChatContext ctx = transactionTemplate.execute(status -> prepareChatContext(userId, request));
-        if (ctx == null) {
-            throw new ResourceNotFoundException("Unable to prepare chat context.");
-        }
-
-        Message assistantMessage = buildEmptyAssistantMessage(ctx);
-        String routeLabel = executeTurnLogic(ctx, assistantMessage, null, null);
-
-        long elapsedMs = System.currentTimeMillis() - startMs;
-        assistantMessage.setResponseTimeMs(elapsedMs);
-        Message saved = transactionTemplate.execute(status -> persistAssistantTurn(ctx, assistantMessage, routeLabel, elapsedMs));
-        return toMessageDto(saved);
-    }
-
-    public void streamQuestion(
-            Long userId,
-            ChatAskRequest request,
-            SseEmitter emitter,
-            AtomicBoolean cancelled
-    ) {
-        long startMs = System.currentTimeMillis();
-        try {
-            sendSseEvent(emitter, "stage", Map.of("stage", "routing", "label", "Understanding question..."));
-            PreparedChatContext ctx = transactionTemplate.execute(status -> prepareChatContext(userId, request));
-            if (ctx == null) {
-                sendSseEvent(emitter, "error", Map.of("message", "Unable to load conversation context."));
-                emitter.complete();
-                return;
-            }
-            if (cancelled.get()) {
-                emitter.complete();
-                return;
-            }
-
-            LlmAnswerService.StreamCallbacks callbacks = new LlmAnswerService.StreamCallbacks() {
-                @Override
-                public void onStage(String stage, String label) {
-                    if (!cancelled.get()) {
-                        sendSseEvent(emitter, "stage", Map.of("stage", stage, "label", label));
-                    }
-                }
-
-                @Override
-                public void onDelta(String token) {
-                    if (!cancelled.get() && token != null && !token.isEmpty()) {
-                        sendSseEvent(emitter, "delta", Map.of("token", token));
-                    }
-                }
-            };
-
-            Message assistantMessage = buildEmptyAssistantMessage(ctx);
-            String routeLabel = executeTurnLogic(ctx, assistantMessage, callbacks, cancelled);
-
-            if (cancelled.get()) {
-                log.info("SSE chat generation cancelled by client (userId={}, convId={})", userId, ctx.conversationId());
-                emitter.complete();
-                return;
-            }
-
-            long elapsedMs = System.currentTimeMillis() - startMs;
-            assistantMessage.setResponseTimeMs(elapsedMs);
-            Message saved = transactionTemplate.execute(status -> persistAssistantTurn(ctx, assistantMessage, routeLabel, elapsedMs));
-            MessageDto dto = toMessageDto(saved);
-            sendSseEvent(emitter, "complete", dto);
-            emitter.complete();
-        } catch (Exception ex) {
-            if (!cancelled.get()) {
-                try {
-                    sendSseEvent(emitter, "error", Map.of("message",
-                            ex.getMessage() != null ? ex.getMessage() : "Streaming error occurred."));
-                } catch (Exception ignored) {
-                }
-            }
-            emitter.complete();
-        }
-    }
-
-    private void sendSseEvent(SseEmitter emitter, String eventName, Object data) {
-        try {
-            emitter.send(SseEmitter.event()
-                    .name(eventName)
-                    .data(objectMapper.writeValueAsString(data)));
-        } catch (IOException | IllegalStateException ignored) {
-        }
-    }
-
-    private PreparedChatContext prepareChatContext(Long userId, ChatAskRequest request) {
         User user = userService.getUserEntity(userId);
         String rawQuestion = request.message().trim();
 
@@ -346,7 +221,6 @@ public class ChatService {
 
         conversation.setPreferredLanguage(targetLang);
         conversation.setSecondaryLanguage(secondaryLang);
-        conversationRepository.save(conversation);
 
         LanguageDetectionService.DetectionResult detected = detectionService.detect(rawQuestion, request.manualSourceLanguage());
         String expandedQuery = mixedLanguageService.expandForSearch(rawQuestion);
@@ -359,11 +233,6 @@ public class ChatService {
         boolean memoryAllowed = (request.useContextMemory() != null)
                 ? Boolean.TRUE.equals(request.useContextMemory())
                 : user.isContextMemoryEnabledEffective();
-
-        if (memoryAllowed) {
-            userMemoryService.captureSafeFactsFromMessage(user, rawQuestion);
-        }
-        String memoryBlock = memoryAllowed ? userMemoryService.buildMemoryPromptBlock(userId) : "";
 
         int maxContext = memoryAllowed ? settingsService.getInt("max_context_messages", 6) : 0;
         List<Message> existingMessages = maxContext > 0
@@ -391,9 +260,6 @@ public class ChatService {
             }
         }
 
-        Message.InputMode inputMode = "VOICE".equalsIgnoreCase(request.inputMode())
-                ? Message.InputMode.VOICE : Message.InputMode.TEXT;
-
         Message userMessage = new Message();
         userMessage.setConversation(conversation);
         userMessage.setSenderType(Message.SenderType.USER);
@@ -402,193 +268,81 @@ public class ChatService {
         userMessage.setDetectionMethod(detected.detectionMethod());
         userMessage.setCodeMixed(detected.codeMixed());
         userMessage.setTranslatedInputText(translatedQueryText);
-        userMessage.setInputMode(inputMode);
+        userMessage.setInputMode("VOICE".equalsIgnoreCase(request.inputMode()) ? Message.InputMode.VOICE : Message.InputMode.TEXT);
         messageRepository.save(userMessage);
 
-        SupportedLanguage targetLangEntity = languageService.getByCodeOrDefault(targetLang);
-
-        return new PreparedChatContext(
-                userId,
-                user.getEmail(),
-                conversation.getId(),
-                existingMessages.isEmpty(),
-                rawQuestion,
-                detected,
-                translatedQueryText,
-                expandedQuery,
-                contextQueryBuilder.toString(),
-                targetLang,
-                targetLangEntity.getName(),
-                secondaryLang,
-                memoryAllowed,
-                memoryBlock,
-                historyTurns,
-                recentUserTexts,
-                inputMode,
-                request.attachmentName(),
-                request.attachmentText(),
-                Boolean.TRUE.equals(request.simplifyOutput())
-        );
-    }
-
-    private Message buildEmptyAssistantMessage(PreparedChatContext ctx) {
-        Conversation convRef = conversationRepository.getReferenceById(ctx.conversationId());
         Message assistantMessage = new Message();
-        assistantMessage.setConversation(convRef);
+        assistantMessage.setConversation(conversation);
         assistantMessage.setSenderType(Message.SenderType.ASSISTANT);
-        assistantMessage.setDetectedLanguage(ctx.detected().languageCode());
-        assistantMessage.setDetectionMethod(ctx.detected().detectionMethod());
-        assistantMessage.setCodeMixed(ctx.detected().codeMixed());
-        assistantMessage.setTranslatedInputText(ctx.translatedQueryText());
-        assistantMessage.setResponseLanguage(ctx.targetLang());
-        assistantMessage.setInputMode(ctx.inputMode());
-        return assistantMessage;
-    }
+        assistantMessage.setDetectedLanguage(detected.languageCode());
+        assistantMessage.setDetectionMethod(detected.detectionMethod());
+        assistantMessage.setCodeMixed(detected.codeMixed());
+        assistantMessage.setTranslatedInputText(translatedQueryText);
+        assistantMessage.setResponseLanguage(targetLang);
+        assistantMessage.setInputMode(userMessage.getInputMode());
 
-    private String executeTurnLogic(
-            PreparedChatContext ctx,
-            Message assistantMessage,
-            LlmAnswerService.StreamCallbacks callbacks,
-            AtomicBoolean cancelled
-    ) {
-        if (ctx.attachmentText() != null && !ctx.attachmentText().isBlank()) {
-            if (callbacks != null) {
-                callbacks.onStage("attachment", "Analyzing uploaded document...");
-            }
+        SupportedLanguage targetLangEntity = languageService.getByCodeOrDefault(targetLang);
+        String routeLabel = "USER_ATTACHMENT";
+
+        if (request.attachmentText() != null && !request.attachmentText().isBlank()) {
             handleUserAttachmentQuestion(
-                    assistantMessage, ctx.rawQuestion(),
-                    ctx.attachmentName() != null ? ctx.attachmentName() : "Uploaded File",
-                    ctx.attachmentText(),
-                    ctx.targetLang(), ctx.targetLangName(), ctx.historyTurns(),
-                    callbacks, cancelled
+                    assistantMessage, rawQuestion,
+                    request.attachmentName() != null ? request.attachmentName() : "Uploaded File",
+                    request.attachmentText(),
+                    targetLang, targetLangEntity.getName(), historyTurns
             );
-            return "USER_ATTACHMENT";
-        }
+        } else {
+            KnowledgeRouterService.KnowledgeRoute route = knowledgeRouterService.decideRoute(
+                    rawQuestion, expandedQuery, recentUserTexts);
+            routeLabel = route.name();
 
-        KnowledgeRouterService.KnowledgeRoute route = knowledgeRouterService.decideRoute(
-                ctx.rawQuestion(), ctx.expandedQuery(), ctx.recentUserTexts());
-
-        switch (route) {
-            case GREETING -> handleGreeting(assistantMessage, ctx.rawQuestion(), ctx.targetLang(), callbacks);
-            case MATHEMATICS -> handleMathematics(assistantMessage, ctx, callbacks, cancelled);
-            case DOCUMENT_RAG -> {
-                if (callbacks != null) {
-                    callbacks.onStage("retrieving", "Searching verified PDFs...");
-                }
-                handleDocumentRag(
-                        assistantMessage, ctx.rawQuestion(), ctx.contextQuery(),
-                        ctx.targetLang(), ctx.targetLangName(), ctx.secondaryLang(),
-                        ctx.historyTurns(), ctx.simplifyRequested(), callbacks, cancelled
+            switch (route) {
+                case GREETING -> handleGreeting(assistantMessage, rawQuestion, targetLang);
+                case DOCUMENT_RAG -> handleDocumentRag(
+                        assistantMessage, rawQuestion, contextQueryBuilder.toString(),
+                        targetLang, targetLangEntity.getName(), secondaryLang,
+                        historyTurns, Boolean.TRUE.equals(request.simplifyOutput())
                 );
-            }
-            case WEB_SEARCH -> {
-                if (callbacks != null) {
-                    callbacks.onStage("web_search", "Checking web sources...");
-                }
-                handleWebSearch(
-                        assistantMessage, ctx.rawQuestion(), ctx.translatedQueryText(), ctx.detected().languageCode(),
-                        ctx.targetLang(), ctx.targetLangName(), ctx.historyTurns(),
-                        ctx.simplifyRequested(), callbacks, cancelled
+                case WEB_SEARCH -> handleWebSearch(
+                        assistantMessage, rawQuestion, translatedQueryText, detected.languageCode(),
+                        targetLang, targetLangEntity.getName(), historyTurns,
+                        Boolean.TRUE.equals(request.simplifyOutput())
                 );
-            }
-            case HYBRID_MULTI_SOURCE -> {
-                if (callbacks != null) {
-                    callbacks.onStage("retrieving", "Combining verified PDFs and web updates...");
-                }
-                handleHybridMultiSource(
-                        assistantMessage, ctx.rawQuestion(), ctx.contextQuery(), ctx.detected().languageCode(),
-                        ctx.targetLang(), ctx.targetLangName(), ctx.historyTurns(),
-                        ctx.simplifyRequested(), callbacks, cancelled
+                case HYBRID_MULTI_SOURCE -> handleHybridMultiSource(
+                        assistantMessage, rawQuestion, contextQueryBuilder.toString(), detected.languageCode(),
+                        targetLang, targetLangEntity.getName(), historyTurns,
+                        Boolean.TRUE.equals(request.simplifyOutput())
                 );
-            }
-            case CODING, LOGICAL_REASONING, TRANSLATION, SUMMARIZATION, GENERAL_AI -> {
-                if (callbacks != null) {
-                    callbacks.onStage("generating", "Connecting to AI assistant...");
-                }
-                handleGeneralAi(
-                        assistantMessage, ctx.rawQuestion(), ctx.targetLang(), ctx.targetLangName(),
-                        ctx.historyTurns(), route, ctx.memoryBlock(), callbacks, cancelled
+                case GENERAL_AI -> handleGeneralAi(
+                        assistantMessage, rawQuestion, targetLang, targetLangEntity.getName(), historyTurns
                 );
             }
         }
-        return route.name();
-    }
 
-    private Message persistAssistantTurn(
-            PreparedChatContext ctx,
-            Message assistantMessage,
-            String routeLabel,
-            long elapsedMs
-    ) {
-        Conversation conversation = conversationRepository.findByIdAndUserId(ctx.conversationId(), ctx.userId())
-                .orElseThrow(() -> new ResourceNotFoundException("Conversation not found."));
-        if (ctx.firstTurn()) {
-            conversation.setTitle(truncate(ctx.rawQuestion(), 75));
+        if (existingMessages.isEmpty()) {
+            conversation.setTitle(truncate(rawQuestion, 75));
         }
         conversationRepository.save(conversation);
-        assistantMessage.setConversation(conversation);
+
+        long elapsedMs = System.currentTimeMillis() - startMs;
         assistantMessage.setResponseTimeMs(elapsedMs);
         Message savedAssistant = messageRepository.save(assistantMessage);
 
-        activityLogService.log(ctx.userId(), ctx.userEmail(), "CHAT_QUERY", "CONVERSATION", conversation.getId(),
-                "Route=" + routeLabel + ", Detected=" + ctx.detected().languageCode() + ", Target=" + ctx.targetLang()
+        activityLogService.log(userId, user.getEmail(), "CHAT_QUERY", "CONVERSATION", conversation.getId(),
+                "Route=" + routeLabel + ", Detected=" + detected.languageCode() + ", Target=" + targetLang
                         + ", Status=" + savedAssistant.getVerificationStatus() + ", TimeMs=" + elapsedMs,
                 "SUCCESS");
-        return savedAssistant;
+
+        return toMessageDto(savedAssistant);
     }
 
-    private void handleGreeting(
-            Message assistantMessage,
-            String rawQuestion,
-            String targetLang,
-            LlmAnswerService.StreamCallbacks callbacks
-    ) {
+    private void handleGreeting(Message assistantMessage, String rawQuestion, String targetLang) {
         String reply = greetingService.buildReply(rawQuestion, targetLang);
         assistantMessage.setOriginalText(reply);
         assistantMessage.setResponseText(reply);
         assistantMessage.setConfidenceScore(1.0);
         assistantMessage.setVerificationStatus(Message.VerificationStatus.CONVERSATIONAL);
         assistantMessage.setSourcesJson("[]");
-        if (callbacks != null) {
-            callbacks.onDelta(reply);
-        }
-    }
-
-    private void handleMathematics(
-            Message assistantMessage,
-            PreparedChatContext ctx,
-            LlmAnswerService.StreamCallbacks callbacks,
-            AtomicBoolean cancelled
-    ) {
-        Optional<MathEvaluationService.MathResult> mathOpt = mathEvaluationService.tryEvaluate(ctx.rawQuestion());
-        if (mathOpt.isPresent()) {
-            MathEvaluationService.MathResult mr = mathOpt.get();
-            String reply = mr.stepExplanation();
-            if (!"en".equalsIgnoreCase(ctx.targetLang())) {
-                TranslationService.TranslationOutcome translated = translationService.translate(reply, "en", ctx.targetLang());
-                if (translated.translated()) {
-                    reply = translated.text();
-                }
-            }
-            assistantMessage.setOriginalText(reply);
-            assistantMessage.setResponseText(reply);
-            assistantMessage.setConfidenceScore(1.0);
-            assistantMessage.setVerificationStatus(Message.VerificationStatus.GENERAL_AI);
-            assistantMessage.setUncertaintyWarning("Computed via built-in deterministic math calculator.");
-            assistantMessage.setSourcesJson("[]");
-            if (callbacks != null) {
-                callbacks.onDelta(reply);
-            }
-            return;
-        }
-        if (callbacks != null) {
-            callbacks.onStage("generating", "Solving mathematics problem...");
-        }
-        handleGeneralAi(
-                assistantMessage, ctx.rawQuestion(), ctx.targetLang(), ctx.targetLangName(),
-                ctx.historyTurns(), KnowledgeRouterService.KnowledgeRoute.MATHEMATICS, ctx.memoryBlock(),
-                callbacks, cancelled
-        );
     }
 
     private void handleDocumentRag(
@@ -599,11 +353,9 @@ public class ChatService {
             String targetLangName,
             String secondaryLang,
             List<LlmAnswerService.ChatTurn> historyTurns,
-            boolean simplifyRequested,
-            LlmAnswerService.StreamCallbacks callbacks,
-            AtomicBoolean cancelled
+            boolean simplifyRequested
     ) {
-        List<RetrievalService.RetrievedItem> retrieved = retrievalService.retrieve(effectiveSearchQuery, 5);
+        List<RetrievalService.RetrievedItem> retrieved = retrievalService.retrieve(effectiveSearchQuery, 4);
         double minThreshold = settingsService.getDouble("min_confidence_threshold", 0.22);
         List<RetrievalService.RetrievedItem> qualified = retrieved.stream()
                 .filter(item -> item.score() >= minThreshold)
@@ -619,17 +371,13 @@ public class ChatService {
                     "No verified document or FAQ met the minimum confidence threshold (" + Math.round(minThreshold * 100) + "%)."
             );
             assistantMessage.setSourcesJson("[]");
-            if (callbacks != null) {
-                callbacks.onDelta(unverifiedText);
-            }
             return;
         }
 
         double topScore = qualified.get(0).score();
         List<String> queryTokens = retrievalService.tokenize(effectiveSearchQuery);
         LlmAnswerService.AnswerSynthesis synthesis = llmAnswerService.synthesizeDocumentRag(
-                rawQuestion, effectiveSearchQuery, targetLang, targetLangName, historyTurns,
-                qualified, queryTokens, callbacks, cancelled);
+                rawQuestion, effectiveSearchQuery, targetLang, targetLangName, historyTurns, qualified, queryTokens);
 
         boolean isPartial = synthesis.partialCoverage() || topScore < 0.34;
         assistantMessage.setVerificationStatus(
@@ -653,8 +401,7 @@ public class ChatService {
             assistantMessage.setContradictionWarning(contradictionDetectorService.detectContradictions(qualified));
         }
 
-        if (!(cancelled != null && cancelled.get())
-                && secondaryLang != null && !secondaryLang.isBlank() && !secondaryLang.equalsIgnoreCase(targetLang)) {
+        if (secondaryLang != null && !secondaryLang.isBlank() && !secondaryLang.equalsIgnoreCase(targetLang)) {
             SupportedLanguage secLangEntity = languageService.getByCodeOrDefault(secondaryLang);
             LlmAnswerService.AnswerSynthesis secSynthesis = llmAnswerService.synthesizeDocumentRag(
                     rawQuestion, effectiveSearchQuery, secondaryLang, secLangEntity.getName(), historyTurns, qualified, queryTokens);
@@ -673,9 +420,7 @@ public class ChatService {
             String targetLang,
             String targetLangName,
             List<LlmAnswerService.ChatTurn> historyTurns,
-            boolean simplifyRequested,
-            LlmAnswerService.StreamCallbacks callbacks,
-            AtomicBoolean cancelled
+            boolean simplifyRequested
     ) {
         boolean allowPublic = settingsService.getBoolean("enable_external_public_sources", true);
         String searchQ = !"en".equalsIgnoreCase(detectedLang) ? translatedQueryText : rawQuestion;
@@ -691,15 +436,11 @@ public class ChatService {
                     "Live web search could not retrieve current information (" + (webRes.notice() != null ? webRes.notice() : "no results") + ")."
             );
             assistantMessage.setSourcesJson("[]");
-            if (callbacks != null) {
-                callbacks.onDelta(msg);
-            }
             return;
         }
 
         LlmAnswerService.AnswerSynthesis synthesis = llmAnswerService.synthesizeWebAnswer(
-                rawQuestion, targetLang, targetLangName, historyTurns, webRes.results(), webRes.providerUsed(),
-                callbacks, cancelled);
+                rawQuestion, targetLang, targetLangName, historyTurns, webRes.results(), webRes.providerUsed());
 
         assistantMessage.setOriginalText(synthesis.answerText());
         assistantMessage.setResponseText(synthesis.answerText());
@@ -722,11 +463,9 @@ public class ChatService {
             String targetLang,
             String targetLangName,
             List<LlmAnswerService.ChatTurn> historyTurns,
-            boolean simplifyRequested,
-            LlmAnswerService.StreamCallbacks callbacks,
-            AtomicBoolean cancelled
+            boolean simplifyRequested
     ) {
-        List<RetrievalService.RetrievedItem> retrieved = retrievalService.retrieve(effectiveSearchQuery, 5);
+        List<RetrievalService.RetrievedItem> retrieved = retrievalService.retrieve(effectiveSearchQuery, 3);
         double minThreshold = settingsService.getDouble("min_confidence_threshold", 0.22);
         List<RetrievalService.RetrievedItem> qualifiedPdfs = retrieved.stream()
                 .filter(item -> item.score() >= minThreshold)
@@ -745,27 +484,21 @@ public class ChatService {
             assistantMessage.setVerificationStatus(Message.VerificationStatus.UNVERIFIED);
             assistantMessage.setUncertaintyWarning("Neither verified PDFs nor external web search returned sufficient information.");
             assistantMessage.setSourcesJson("[]");
-            if (callbacks != null) {
-                callbacks.onDelta(unverifiedText);
-            }
             return;
         }
 
         if (webItems.isEmpty()) {
-            handleDocumentRag(assistantMessage, rawQuestion, effectiveSearchQuery, targetLang, targetLangName,
-                    null, historyTurns, simplifyRequested, callbacks, cancelled);
+            handleDocumentRag(assistantMessage, rawQuestion, effectiveSearchQuery, targetLang, targetLangName, null, historyTurns, simplifyRequested);
             return;
         }
         if (qualifiedPdfs.isEmpty()) {
-            handleWebSearch(assistantMessage, rawQuestion, effectiveSearchQuery, detectedLang, targetLang, targetLangName,
-                    historyTurns, simplifyRequested, callbacks, cancelled);
+            handleWebSearch(assistantMessage, rawQuestion, effectiveSearchQuery, detectedLang, targetLang, targetLangName, historyTurns, simplifyRequested);
             return;
         }
 
         List<String> queryTokens = retrievalService.tokenize(effectiveSearchQuery);
         LlmAnswerService.AnswerSynthesis synthesis = llmAnswerService.synthesizeHybridAnswer(
-                rawQuestion, effectiveSearchQuery, targetLang, targetLangName, historyTurns,
-                qualifiedPdfs, webItems, queryTokens, callbacks, cancelled);
+                rawQuestion, effectiveSearchQuery, targetLang, targetLangName, historyTurns, qualifiedPdfs, webItems, queryTokens);
 
         List<SourceReferenceDto> combinedSources = new ArrayList<>();
         combinedSources.addAll(toSourceDtos(qualifiedPdfs));
@@ -791,12 +524,10 @@ public class ChatService {
             String extractedText,
             String targetLang,
             String targetLangName,
-            List<LlmAnswerService.ChatTurn> historyTurns,
-            LlmAnswerService.StreamCallbacks callbacks,
-            AtomicBoolean cancelled
+            List<LlmAnswerService.ChatTurn> historyTurns
     ) {
         LlmAnswerService.LlmCallResult llmRes = llmAnswerService.answerWithAttachment(
-                rawQuestion, fileName, extractedText, targetLang, targetLangName, historyTurns, callbacks, cancelled);
+                rawQuestion, fileName, extractedText, targetLang, targetLangName, historyTurns);
         if (llmRes.success() && llmRes.text() != null && !llmRes.text().isBlank()) {
             assistantMessage.setOriginalText(llmRes.text().trim());
             assistantMessage.setResponseText(llmRes.text().trim());
@@ -812,9 +543,6 @@ public class ChatService {
             assistantMessage.setConfidenceScore(null);
             assistantMessage.setVerificationStatus(Message.VerificationStatus.PARTIAL);
             assistantMessage.setUncertaintyWarning("AI synthesis unavailable (" + llmRes.errorCode() + "); showing extracted key points from your uploaded file.");
-            if (callbacks != null && !(cancelled != null && cancelled.get())) {
-                callbacks.onDelta(summary);
-            }
         }
         assistantMessage.setSourcesJson("[]");
     }
@@ -824,44 +552,33 @@ public class ChatService {
             String rawQuestion,
             String targetLang,
             String targetLangName,
-            List<LlmAnswerService.ChatTurn> historyTurns,
-            KnowledgeRouterService.KnowledgeRoute route,
-            String memoryBlock,
-            LlmAnswerService.StreamCallbacks callbacks,
-            AtomicBoolean cancelled
+            List<LlmAnswerService.ChatTurn> historyTurns
     ) {
         Optional<MathEvaluationService.MathResult> mathOpt = mathEvaluationService.tryEvaluate(rawQuestion);
         String mathHint = mathOpt.map(m -> "[Verified Calculator Tool Result: " + m.expression() + " = " + m.formattedResult() + "]").orElse(null);
 
         LlmAnswerService.LlmCallResult llmRes = llmAnswerService.answerGeneralAi(
-                rawQuestion, targetLang, targetLangName, historyTurns, mathHint,
-                route, memoryBlock, callbacks, cancelled);
+                rawQuestion, targetLang, targetLangName, historyTurns, mathHint);
 
         if (llmRes.success() && llmRes.text() != null && !llmRes.text().isBlank()) {
             assistantMessage.setOriginalText(llmRes.text().trim());
             assistantMessage.setResponseText(llmRes.text().trim());
             assistantMessage.setConfidenceScore(null);
             assistantMessage.setVerificationStatus(Message.VerificationStatus.GENERAL_AI);
-            String metrics = llmRes.inferenceDurationMs() != null
-                    ? " · " + String.format(Locale.ROOT, "%.1fs", llmRes.inferenceDurationMs() / 1000.0)
-                    : "";
             assistantMessage.setUncertaintyWarning(
-                    "Generated by configured AI (" + llmAnswerService.getConfiguredProviderLabel() + metrics
+                    "Generated by configured AI (" + llmAnswerService.getConfiguredProviderLabel()
                             + ") — not retrieved from uploaded institutional PDFs."
             );
             assistantMessage.setSourcesJson("[]");
         } else if (mathOpt.isPresent()) {
             MathEvaluationService.MathResult mr = mathOpt.get();
-            String calcReply = mr.stepExplanation();
+            String calcReply = "**Calculated Result:** `" + mr.expression() + " = " + mr.formattedResult() + "`";
             assistantMessage.setOriginalText(calcReply);
             assistantMessage.setResponseText(calcReply);
-            assistantMessage.setConfidenceScore(1.0);
+            assistantMessage.setConfidenceScore(null);
             assistantMessage.setVerificationStatus(Message.VerificationStatus.GENERAL_AI);
             assistantMessage.setUncertaintyWarning("Computed via built-in deterministic math calculator.");
             assistantMessage.setSourcesJson("[]");
-            if (callbacks != null && !(cancelled != null && cancelled.get())) {
-                callbacks.onDelta(calcReply);
-            }
         } else {
             String notice = llmRes.errorMessage() != null ? llmRes.errorMessage()
                     : "External AI provider is currently unavailable.";
@@ -873,9 +590,6 @@ public class ChatService {
                     "General AI unavailable (" + (llmRes.errorCode() != null ? llmRes.errorCode() : "ERROR") + "). No simulated AI answer was generated."
             );
             assistantMessage.setSourcesJson("[]");
-            if (callbacks != null && !(cancelled != null && cancelled.get())) {
-                callbacks.onDelta(notice);
-            }
         }
     }
 

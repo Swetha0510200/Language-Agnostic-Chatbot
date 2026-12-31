@@ -7,20 +7,15 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
-import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.net.ConnectException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.*;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -41,19 +36,7 @@ public class LlmAnswerService {
 
     public record ChatTurn(String role, String content) {}
 
-    public record LlmCallResult(boolean success, String text, String errorCode, String errorMessage, Integer evalTokens, Long inferenceDurationMs) {
-        public LlmCallResult(boolean success, String text, String errorCode, String errorMessage) {
-            this(success, text, errorCode, errorMessage, null, null);
-        }
-    }
-
-    public interface StreamCallbacks {
-        void onStage(String stage, String label);
-        void onDelta(String token);
-    }
-
-    private static final Pattern META_MONOLOGUE_START = Pattern.compile(
-            "(?i)^\\s*(?:okay|ok|hmm|well|wait|let me think|let's see|let me check|let me structure|i need to|we are (?:to|going to)|the user (?:asked|wants|is asking)|first, i (?:need|should))\\b.*");
+    public record LlmCallResult(boolean success, String text, String errorCode, String errorMessage) {}
 
     public record AnswerSynthesis(
             String answerText,
@@ -112,53 +95,37 @@ public class LlmAnswerService {
             List<RetrievalService.RetrievedItem> retrievedItems,
             List<String> queryTokens
     ) {
-        return synthesizeDocumentRag(userQuestion, searchQuery, targetLangCode, targetLangName,
-                historyTurns, retrievedItems, queryTokens, null, null);
-    }
-
-    public AnswerSynthesis synthesizeDocumentRag(
-            String userQuestion,
-            String searchQuery,
-            String targetLangCode,
-            String targetLangName,
-            List<ChatTurn> historyTurns,
-            List<RetrievalService.RetrievedItem> retrievedItems,
-            List<String> queryTokens,
-            StreamCallbacks callbacks,
-            AtomicBoolean cancelled
-    ) {
         QuestionIntent intent = classifyIntent(searchQuery);
-        List<RetrievalService.RetrievedItem> coherentItems = filterCoherentItems(searchQuery, retrievedItems);
 
-        if (isConfigured() && !coherentItems.isEmpty()) {
+        if (isConfigured()) {
             boolean isLocalOllama = "ollama".equalsIgnoreCase(appProperties.getLlm().getProvider().trim());
-            int maxChunks = isLocalOllama ? Math.min(4, coherentItems.size()) : coherentItems.size();
-            int maxCharsPerChunk = isLocalOllama ? 850 : 1500;
+            int maxChunks = isLocalOllama ? Math.min(3, retrievedItems.size()) : retrievedItems.size();
+            int maxCharsPerChunk = isLocalOllama ? 550 : 1400;
 
             StringBuilder context = new StringBuilder();
             for (int i = 0; i < maxChunks; i++) {
-                RetrievalService.RetrievedItem item = coherentItems.get(i);
+                RetrievalService.RetrievedItem item = retrievedItems.get(i);
                 String excerpt = cleanPdfArtifacts(item.content());
                 if (excerpt.length() > maxCharsPerChunk) {
                     excerpt = excerpt.substring(0, maxCharsPerChunk) + "...";
                 }
-                context.append(String.format("[%s, p.%d]\n%s\n\n",
-                        item.title(), item.pageNumber(), excerpt));
+                context.append(String.format("[PDF Source %d | Document: %s | Page: %d]\n%s\n\n",
+                        i + 1, item.title(), item.pageNumber(), excerpt));
             }
-            String systemPrompt = """
-                    You are a concise assistant answering strictly from the verified PDF passages.
-                    %s
-                    Answer directly with short paragraphs and bullet points, preserving exact eligibility conditions, fresh vs renewal rules, amounts, and limits. Cite passages inline as [Document Title, p.X]. Keep internal reasoning very brief (2 sentences max).
+                    String systemPrompt = """
+                    You are an accurate, helpful multilingual assistant answering from verified PDF documents.
+                    STRICT RULES:
+                    1. %s
+                    2. Answer the user's question directly in clear, natural language using short paragraphs and Markdown bullet points.
+                    3. NEVER paste raw, unformatted PDF text walls. Summarize clearly while preserving exact eligibility conditions, amounts, dates, and limits.
+                    4. Cite ONLY the provided PDF documents inline like [Document Title, p.X]. Never invent citations.
+                    5. Clearly distinguish **Fresh Application Eligibility** from **Renewal Requirements** whenever either is discussed in the passages.
+                    6. Explain difficult technical terms simply, and state clearly if any requested detail is missing from the cited pages.
                     """.formatted(buildLanguageDirective(targetLangCode, targetLangName));
 
             List<ChatTurn> trimmedHistory = trimHistoryForModel(historyTurns, isLocalOllama ? 2 : 6, isLocalOllama ? 220 : 600);
             String userPrompt = "Verified Document Passages:\n" + context + "\nUser Question: " + userQuestion;
-            LlmCallResult llmRes = callbacks != null
-                    ? invokeChatModelStream(systemPrompt, trimmedHistory, userPrompt, callbacks, cancelled)
-                    : invokeChatModel(systemPrompt, trimmedHistory, userPrompt);
-            if (cancelled != null && cancelled.get()) {
-                return new AnswerSynthesis("", "", false, false, null, "Generation stopped by user.");
-            }
+            LlmCallResult llmRes = invokeChatModel(systemPrompt, trimmedHistory, userPrompt);
             if (llmRes.success() && llmRes.text() != null && !llmRes.text().isBlank()) {
                 String answer = llmRes.text().trim();
                 boolean partial = answer.toLowerCase(Locale.ROOT).contains("partial")
@@ -176,11 +143,7 @@ public class LlmAnswerService {
             log.warn("LLM RAG synthesis unavailable ({}), falling back to local structured RAG.", llmRes.errorMessage());
         }
 
-        AnswerSynthesis local = buildStructuredLocalRagAnswer(intent, targetLangCode, targetLangName, coherentItems, queryTokens);
-        if (callbacks != null && local.answerText() != null && !local.answerText().isBlank()) {
-            callbacks.onDelta(local.answerText());
-        }
-        return local;
+        return buildStructuredLocalRagAnswer(intent, targetLangCode, targetLangName, retrievedItems, queryTokens);
     }
 
     public AnswerSynthesis synthesizeWebAnswer(
@@ -190,19 +153,6 @@ public class LlmAnswerService {
             List<ChatTurn> historyTurns,
             List<WebSearchService.WebSearchItem> webItems,
             String searchProvider
-    ) {
-        return synthesizeWebAnswer(userQuestion, targetLangCode, targetLangName, historyTurns, webItems, searchProvider, null, null);
-    }
-
-    public AnswerSynthesis synthesizeWebAnswer(
-            String userQuestion,
-            String targetLangCode,
-            String targetLangName,
-            List<ChatTurn> historyTurns,
-            List<WebSearchService.WebSearchItem> webItems,
-            String searchProvider,
-            StreamCallbacks callbacks,
-            AtomicBoolean cancelled
     ) {
         if (isConfigured()) {
             StringBuilder ctx = new StringBuilder();
@@ -219,13 +169,8 @@ public class LlmAnswerService {
                     3. Include clickable Markdown links [Source Title](URL) for sources used.
                     4. Clearly organize the answer with concise bullet points.
                     """.formatted(buildLanguageDirective(targetLangCode, targetLangName));
-            String userPrompt = "Web Search Results (" + searchProvider + "):\n" + ctx + "\nUser Question: " + userQuestion;
-            LlmCallResult res = callbacks != null
-                    ? invokeChatModelStream(systemPrompt, historyTurns, userPrompt, callbacks, cancelled)
-                    : invokeChatModel(systemPrompt, historyTurns, userPrompt);
-            if (cancelled != null && cancelled.get()) {
-                return new AnswerSynthesis("", "", false, false, null, "Generation stopped by user.");
-            }
+            LlmCallResult res = invokeChatModel(systemPrompt, historyTurns,
+                    "Web Search Results (" + searchProvider + "):\n" + ctx + "\nUser Question: " + userQuestion);
             if (res.success() && res.text() != null && !res.text().isBlank()) {
                 return new AnswerSynthesis(res.text().trim(), documentProcessingService.simplifyText(res.text()),
                         true, false, null, null);
@@ -245,9 +190,6 @@ public class LlmAnswerService {
         if (translated.notice() != null && !"en".equalsIgnoreCase(targetLangCode)) {
             finalText += "\n\n*" + translated.notice() + "*";
         }
-        if (callbacks != null) {
-            callbacks.onDelta(finalText);
-        }
         return new AnswerSynthesis(finalText, documentProcessingService.simplifyText(finalText),
                 false, false, null, null);
     }
@@ -262,31 +204,12 @@ public class LlmAnswerService {
             List<WebSearchService.WebSearchItem> webItems,
             List<String> queryTokens
     ) {
-        return synthesizeHybridAnswer(userQuestion, searchQuery, targetLangCode, targetLangName,
-                historyTurns, pdfItems, webItems, queryTokens, null, null);
-    }
-
-    public AnswerSynthesis synthesizeHybridAnswer(
-            String userQuestion,
-            String searchQuery,
-            String targetLangCode,
-            String targetLangName,
-            List<ChatTurn> historyTurns,
-            List<RetrievalService.RetrievedItem> pdfItems,
-            List<WebSearchService.WebSearchItem> webItems,
-            List<String> queryTokens,
-            StreamCallbacks callbacks,
-            AtomicBoolean cancelled
-    ) {
-        List<RetrievalService.RetrievedItem> coherentPdf = filterCoherentItems(searchQuery, pdfItems);
         if (isConfigured()) {
             StringBuilder ctx = new StringBuilder();
             ctx.append("=== VERIFIED PDF DOCUMENTS ===\n");
-            for (int i = 0; i < Math.min(4, coherentPdf.size()); i++) {
-                RetrievalService.RetrievedItem item = coherentPdf.get(i);
-                String excerpt = cleanPdfArtifacts(item.content());
-                if (excerpt.length() > 700) excerpt = excerpt.substring(0, 700) + "...";
-                ctx.append(String.format("[PDF %d | %s, p.%d]\n%s\n\n", i + 1, item.title(), item.pageNumber(), excerpt));
+            for (int i = 0; i < pdfItems.size(); i++) {
+                RetrievalService.RetrievedItem item = pdfItems.get(i);
+                ctx.append(String.format("[PDF %d | %s, p.%d]\n%s\n\n", i + 1, item.title(), item.pageNumber(), item.content()));
             }
             ctx.append("=== EXTERNAL WEB SOURCES ===\n");
             for (int i = 0; i < webItems.size(); i++) {
@@ -302,13 +225,8 @@ public class LlmAnswerService {
                        - **From Web Sources** (cite [Source Title](URL))
                     3. Never fabricate citations or merge unverified web claims as PDF facts.
                     """.formatted(buildLanguageDirective(targetLangCode, targetLangName));
-            String userPrompt = ctx + "\nUser Question: " + userQuestion;
-            LlmCallResult res = callbacks != null
-                    ? invokeChatModelStream(systemPrompt, historyTurns, userPrompt, callbacks, cancelled)
-                    : invokeChatModel(systemPrompt, historyTurns, userPrompt);
-            if (cancelled != null && cancelled.get()) {
-                return new AnswerSynthesis("", "", false, false, null, "Generation stopped by user.");
-            }
+            LlmCallResult res = invokeChatModel(systemPrompt, historyTurns,
+                    ctx + "\nUser Question: " + userQuestion);
             if (res.success() && res.text() != null && !res.text().isBlank()) {
                 return new AnswerSynthesis(res.text().trim(), documentProcessingService.simplifyText(res.text()),
                         true, false, null, null);
@@ -316,8 +234,8 @@ public class LlmAnswerService {
         }
 
         // Local structured hybrid combination
-        AnswerSynthesis pdfPart = buildStructuredLocalRagAnswer(
-                classifyIntent(searchQuery), targetLangCode, targetLangName, coherentPdf, queryTokens);
+        AnswerSynthesis pdfPart = synthesizeDocumentRag(
+                userQuestion, searchQuery, targetLangCode, targetLangName, historyTurns, pdfItems, queryTokens);
         StringBuilder combined = new StringBuilder();
         combined.append("### From Verified PDF Documents\n").append(pdfPart.answerText());
         if (!webItems.isEmpty()) {
@@ -328,9 +246,6 @@ public class LlmAnswerService {
             }
         }
         String text = combined.toString().trim();
-        if (callbacks != null) {
-            callbacks.onDelta(text);
-        }
         return new AnswerSynthesis(text, documentProcessingService.simplifyText(text),
                 false, pdfPart.partialCoverage(), pdfPart.partialReason(), null);
     }
@@ -343,8 +258,7 @@ public class LlmAnswerService {
             String targetLangName,
             List<ChatTurn> historyTurns
     ) {
-        return answerGeneralAi(question, targetLangCode, targetLangName, historyTurns, null,
-                KnowledgeRouterService.KnowledgeRoute.GENERAL_AI, null, null, null);
+        return answerGeneralAi(question, targetLangCode, targetLangName, historyTurns, null);
     }
 
     public LlmCallResult answerGeneralAi(
@@ -353,21 +267,6 @@ public class LlmAnswerService {
             String targetLangName,
             List<ChatTurn> historyTurns,
             String verifiedMathNote
-    ) {
-        return answerGeneralAi(question, targetLangCode, targetLangName, historyTurns, verifiedMathNote,
-                KnowledgeRouterService.KnowledgeRoute.GENERAL_AI, null, null, null);
-    }
-
-    public LlmCallResult answerGeneralAi(
-            String question,
-            String targetLangCode,
-            String targetLangName,
-            List<ChatTurn> historyTurns,
-            String verifiedMathNote,
-            KnowledgeRouterService.KnowledgeRoute route,
-            String memoryBlock,
-            StreamCallbacks callbacks,
-            AtomicBoolean cancelled
     ) {
         if (!isConfigured()) {
             return new LlmCallResult(
@@ -378,39 +277,22 @@ public class LlmAnswerService {
             );
         }
 
-        String systemPrompt = buildRouteSystemPrompt(route, targetLangCode, targetLangName, memoryBlock);
+        String systemPrompt = """
+                You are a natural, helpful ChatGPT-like multilingual AI assistant.
+                RULES:
+                1. %s
+                2. Give short, clear, direct answers by default (2-5 concise sentences or crisp bullets). Only write long explanations when the user asks for detailed steps, code, or essays.
+                3. Follow exact length/format requests strictly (for example, "explain in 2 lines" means 2 concise lines only).
+                4. Avoid unnecessary introductions or repeated conclusions.
+                5. Support coding & debugging (with ```language fenced code blocks), mathematics/aptitude (clear step-by-step reasoning), science, writing, and everyday questions.
+                6. Use earlier conversation messages naturally for follow-up questions.
+                7. Output ONLY the final answer—never internal thoughts, reasoning steps, drafts, or <think> tags.
+                """.formatted(buildLanguageDirective(targetLangCode, targetLangName));
+
         String effectivePrompt = (verifiedMathNote != null && !verifiedMathNote.isBlank())
                 ? question + "\n\n" + verifiedMathNote
                 : question;
-        return callbacks != null
-                ? invokeChatModelStream(systemPrompt, historyTurns, effectivePrompt, callbacks, cancelled)
-                : invokeChatModel(systemPrompt, historyTurns, effectivePrompt);
-    }
-
-    private String buildRouteSystemPrompt(
-            KnowledgeRouterService.KnowledgeRoute route,
-            String targetLangCode,
-            String targetLangName,
-            String memoryBlock
-    ) {
-        String langRule = buildLanguageDirective(targetLangCode, targetLangName);
-        KnowledgeRouterService.KnowledgeRoute effRoute =
-                route != null ? route : KnowledgeRouterService.KnowledgeRoute.GENERAL_AI;
-        String routeGuidance = switch (effRoute) {
-            case CODING -> "You are a Java/programming tutor. Keep internal reasoning brief (2 sentences max). Write a complete, working solution in ```language (for Java programs, start with `import java.util.Scanner;` and `class Main { public static void main(String[] args) ... }`), then explain briefly in 2 sentences.";
-            case MATHEMATICS -> "You are a math tutor. Keep internal reasoning very brief (2 sentences max). Solve with clear, concise steps.";
-            case LOGICAL_REASONING -> "You are a concise logic assistant. Keep internal reasoning very brief (2 sentences max). Start directly with Yes, No, or Cannot conclude, followed by a brief 2-line proof.";
-            case TRANSLATION -> "You are a translator. Keep internal reasoning brief (1 sentence max). Output only the natural translation.";
-            case SUMMARIZATION -> "Keep internal reasoning brief (1 sentence max). Summarize in crisp bullet points.";
-            default -> "You are a helpful AI assistant. Keep internal reasoning brief (2 sentences max). Give a clear, direct answer in 2-5 short sentences or crisp bullets.";
-        };
-        StringBuilder sb = new StringBuilder();
-        sb.append(routeGuidance).append(" ").append(langRule);
-        if (effRoute == KnowledgeRouterService.KnowledgeRoute.GENERAL_AI
-                && memoryBlock != null && !memoryBlock.isBlank()) {
-            sb.append("\n").append(memoryBlock.trim());
-        }
-        return sb.toString();
+        return invokeChatModel(systemPrompt, historyTurns, effectivePrompt);
     }
 
     public LlmCallResult answerWithAttachment(
@@ -421,19 +303,6 @@ public class LlmAnswerService {
             String targetLangName,
             List<ChatTurn> historyTurns
     ) {
-        return answerWithAttachment(question, fileName, extractedText, targetLangCode, targetLangName, historyTurns, null, null);
-    }
-
-    public LlmCallResult answerWithAttachment(
-            String question,
-            String fileName,
-            String extractedText,
-            String targetLangCode,
-            String targetLangName,
-            List<ChatTurn> historyTurns,
-            StreamCallbacks callbacks,
-            AtomicBoolean cancelled
-    ) {
         if (!isConfigured()) {
             return new LlmCallResult(false, null, "NOT_CONFIGURED", "AI provider is not configured.");
         }
@@ -441,18 +310,16 @@ public class LlmAnswerService {
                 ? extractedText.substring(0, 4500) + "..."
                 : (extractedText != null ? extractedText : "");
         String systemPrompt = """
-                You are a helpful document assistant analyzing a user-uploaded file.
+                You are a helpful document assistant analyzing a file uploaded temporarily by the user.
                 STRICT RULES:
                 1. %s
-                2. Answer strictly from the attached document text below (and conversation context).
-                3. Keep answers clear and structured; cite [Page X] markers when present.
-                4. If missing from the file, state so clearly.
-                5. Output ONLY the final answer.
+                2. Answer strictly based on the attached document text below (and follow-up context if relevant).
+                3. Keep answers clear, concise, and structured; cite [Page X] markers from the attached text when present.
+                4. If the answer is not in the attached file, clearly say so.
+                5. Output ONLY the final answer without <think> tags or planning notes.
                 """.formatted(buildLanguageDirective(targetLangCode, targetLangName));
         String prompt = "Attached Document (" + fileName + "):\n" + snippet + "\n\nUser Request: " + question;
-        return callbacks != null
-                ? invokeChatModelStream(systemPrompt, historyTurns, prompt, callbacks, cancelled)
-                : invokeChatModel(systemPrompt, historyTurns, prompt);
+        return invokeChatModel(systemPrompt, historyTurns, prompt);
     }
 
     public ImageAnalysisResult analyzeImage(
@@ -711,83 +578,29 @@ public class LlmAnswerService {
     private String buildLanguageDirective(String targetLangCode, String targetLangName) {
         String code = targetLangCode != null ? targetLangCode.toLowerCase(Locale.ROOT) : "en";
         return switch (code) {
-            case "en" -> "Reply in English.";
-            case "ta" -> "Write the final answer strictly in natural Tamil (தமிழ்) script only.";
-            case "hi" -> "Write the final answer strictly in natural Hindi (हिन्दी) Devanagari script only.";
-            case "te" -> "Write the final answer strictly in natural Telugu (తెలుగు) script only.";
-            case "ml" -> "Write the final answer strictly in natural Malayalam (മലയാളം) script only.";
-            default -> "Reply strictly in " + (targetLangName != null ? targetLangName : code) + ".";
+            case "en" -> "Respond strictly and exclusively in clear English. Never mix in Hindi, Tamil, or other languages.";
+            case "ta" -> "Respond strictly in natural Tamil (தமிழ் Unicode script). Do NOT duplicate or repeat English paragraphs below the Tamil text (keep only short code identifiers/URLs in English where needed).";
+            case "hi" -> "Respond strictly in natural Hindi (हिन्दी Devanagari script). Do NOT duplicate English paragraphs below the Hindi text.";
+            case "te" -> "Respond strictly in natural Telugu (తెలుగు Unicode script). Do NOT duplicate English paragraphs below the Telugu text.";
+            case "ml" -> "Respond strictly in natural Malayalam (മലയാളം Unicode script). Do NOT duplicate English paragraphs below the Malayalam text.";
+            default -> "Respond strictly in " + (targetLangName != null ? targetLangName : code) + ".";
         };
     }
 
-    private List<RetrievalService.RetrievedItem> filterCoherentItems(
-            String query,
-            List<RetrievalService.RetrievedItem> items
-    ) {
-        if (items == null || items.size() <= 1) {
-            return items != null ? items : List.of();
-        }
-        String qLower = query != null ? query.toLowerCase(Locale.ROOT) : "";
-        RetrievalService.RetrievedItem top = items.get(0);
-
-        // If the query explicitly mentions a named scheme (e.g. pm-usp, pm-usha, sjsgc, nsp),
-        // prefer chunks from matching documents to avoid mixing unrelated scholarship rules.
-        String[] namedSchemes = {"pm-usp", "pmusp", "central sector", "pm-usha", "sjsgc", "savitribai", "single girl", "pwd", "scheduled tribe"};
-        for (String marker : namedSchemes) {
-            if (qLower.contains(marker)) {
-                List<RetrievalService.RetrievedItem> schemeMatched = items.stream()
-                        .filter(i -> i.title().toLowerCase(Locale.ROOT).contains(marker)
-                                || i.content().toLowerCase(Locale.ROOT).contains(marker))
-                        .toList();
-                if (!schemeMatched.isEmpty()) {
-                    return schemeMatched;
-                }
-            }
-        }
-
-        double minKeepScore = Math.max(0.28, top.score() * 0.65);
-        List<RetrievalService.RetrievedItem> filtered = new ArrayList<>();
-        for (RetrievalService.RetrievedItem item : items) {
-            if (filtered.isEmpty() || item.documentId().equals(top.documentId()) || item.score() >= minKeepScore) {
-                filtered.add(item);
-            }
-        }
-        return filtered;
-    }
-
     private LlmCallResult invokeChatModel(String systemPrompt, List<ChatTurn> historyTurns, String userPrompt) {
-        return invokeChatModelStream(systemPrompt, historyTurns, userPrompt, null, null);
-    }
-
-    private LlmCallResult invokeChatModelStream(
-            String systemPrompt,
-            List<ChatTurn> historyTurns,
-            String userPrompt,
-            StreamCallbacks callbacks,
-            AtomicBoolean cancelled
-    ) {
         String provider = appProperties.getLlm().getProvider() != null
                 ? appProperties.getLlm().getProvider().trim().toLowerCase(Locale.ROOT)
                 : "none";
         try {
             if ("ollama".equals(provider)) {
-                return callbacks != null
-                        ? callOllamaStream(systemPrompt, historyTurns, userPrompt, callbacks, cancelled)
-                        : callOllama(systemPrompt, historyTurns, userPrompt);
-            }
-            LlmCallResult res;
-            if ("gemini".equals(provider)) {
-                res = callGemini(systemPrompt, historyTurns, userPrompt);
+                return callOllama(systemPrompt, historyTurns, userPrompt);
+            } else if ("gemini".equals(provider)) {
+                return callGemini(systemPrompt, historyTurns, userPrompt);
             } else if ("openai".equals(provider) || "groq".equals(provider) || "openai-compatible".equals(provider)) {
-                res = callOpenAiCompatible(provider, systemPrompt, historyTurns, userPrompt);
-            } else {
-                return new LlmCallResult(false, null, "UNSUPPORTED_PROVIDER",
-                        "Unsupported LLM_PROVIDER '" + provider + "'. Supported values: ollama, gemini, openai, groq, openai-compatible, none.");
+                return callOpenAiCompatible(provider, systemPrompt, historyTurns, userPrompt);
             }
-            if (callbacks != null && res.success() && res.text() != null && !(cancelled != null && cancelled.get())) {
-                callbacks.onDelta(res.text());
-            }
-            return res;
+            return new LlmCallResult(false, null, "UNSUPPORTED_PROVIDER",
+                    "Unsupported LLM_PROVIDER '" + provider + "'. Supported values: ollama, gemini, openai, groq, openai-compatible, none.");
         } catch (HttpTimeoutException ex) {
             return new LlmCallResult(false, null, "TIMEOUT",
                     "AI provider (" + provider + ") request timed out after " + getTimeoutSeconds() + "s. Please try again.");
@@ -796,9 +609,6 @@ public class LlmAnswerService {
                     "Cannot connect to AI provider (" + provider + ") at " + appProperties.getLlm().getBaseUrl()
                             + ". Ensure Ollama is running and model '" + appProperties.getLlm().getModel() + "' is pulled.");
         } catch (IOException ex) {
-            if (cancelled != null && cancelled.get()) {
-                return new LlmCallResult(false, "", "CANCELLED", "Generation stopped by user.");
-            }
             return new LlmCallResult(false, null, "PROVIDER_IO_ERROR",
                     "AI provider connection error (" + provider + "): " + ex.getMessage());
         } catch (Exception ex) {
@@ -811,57 +621,39 @@ public class LlmAnswerService {
         return Math.max(30, appProperties.getLlm().getTimeoutSeconds());
     }
 
-    private String resolveOllamaChatUrl() {
+    private LlmCallResult callOllama(String systemPrompt, List<ChatTurn> historyTurns, String userPrompt) throws Exception {
         String baseUrl = appProperties.getLlm().getBaseUrl();
         if (baseUrl == null || baseUrl.isBlank()) {
             baseUrl = "http://localhost:11434";
         }
         String trimmedBase = baseUrl.replaceAll("/+$", "");
-        return trimmedBase.endsWith("/api/chat") ? trimmedBase : trimmedBase + "/api/chat";
-    }
-
-    private String resolveOllamaModel() {
-        return (appProperties.getLlm().getModel() != null && !appProperties.getLlm().getModel().isBlank())
+        String chatUrl = trimmedBase.endsWith("/api/chat") ? trimmedBase : trimmedBase + "/api/chat";
+        String model = (appProperties.getLlm().getModel() != null && !appProperties.getLlm().getModel().isBlank())
                 ? appProperties.getLlm().getModel().trim()
                 : "qwen3:4b";
-    }
 
-    private Map<String, Object> buildOllamaPayload(
-            String model,
-            boolean stream,
-            String systemPrompt,
-            List<ChatTurn> historyTurns,
-            String userPrompt
-    ) {
+        // Keep thinking disabled on Ollama API and append /no_think for Qwen3-family models;
+        // stripThinkingContent removes any inline reasoning before </think> so only final answers remain.
+        boolean isQwen3 = model.toLowerCase(Locale.ROOT).contains("qwen3");
+        String effectiveSystem = isQwen3 ? (systemPrompt + "\n/no_think") : systemPrompt;
+        String effectiveUser = isQwen3 ? (userPrompt + "\n/no_think") : userPrompt;
+
         List<Map<String, String>> messages = new ArrayList<>();
-        messages.add(Map.of("role", "system", "content", systemPrompt));
-        List<ChatTurn> recentTurns = trimHistoryForModel(historyTurns, 4, 380);
+        messages.add(Map.of("role", "system", "content", effectiveSystem));
+        List<ChatTurn> recentTurns = trimHistoryForModel(historyTurns, 4, 350);
         for (ChatTurn turn : recentTurns) {
             String role = "ASSISTANT".equalsIgnoreCase(turn.role()) ? "assistant" : "user";
             messages.add(Map.of("role", role, "content", turn.content()));
         }
-        messages.add(Map.of("role", "user", "content", userPrompt));
-
-        Map<String, Object> options = new LinkedHashMap<>();
-        options.put("temperature", appProperties.getLlm().getTemperature());
-        options.put("num_ctx", Math.max(1024, appProperties.getLlm().getNumCtx()));
-        options.put("num_predict", Math.max(512, appProperties.getLlm().getNumPredict()));
+        messages.add(Map.of("role", "user", "content", effectiveUser));
 
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("model", model);
-        payload.put("stream", stream);
-        // Do NOT pass think=false or /no_think for Qwen3: Ollama's native template isolates
-        // reasoning inside message.thinking so message.content emits only the clean final answer.
-        payload.put("keep_alive", "15m");
-        payload.put("options", options);
+        payload.put("stream", false);
+        payload.put("think", false);
+        payload.put("keep_alive", "10m");
+        payload.put("options", Map.of("temperature", 0.3, "num_ctx", 2048, "num_predict", 1100));
         payload.put("messages", messages);
-        return payload;
-    }
-
-    private LlmCallResult callOllama(String systemPrompt, List<ChatTurn> historyTurns, String userPrompt) throws Exception {
-        String chatUrl = resolveOllamaChatUrl();
-        String model = resolveOllamaModel();
-        Map<String, Object> payload = buildOllamaPayload(model, false, systemPrompt, historyTurns, userPrompt);
 
         HttpRequest.Builder reqBuilder = HttpRequest.newBuilder()
                 .uri(URI.create(chatUrl))
@@ -877,7 +669,7 @@ public class LlmAnswerService {
         );
         if (res.statusCode() == 404) {
             return new LlmCallResult(false, null, "MODEL_NOT_FOUND",
-                    "Ollama model '" + model + "' was not found. Run: ollama pull " + model);
+                    "Ollama model '" + model + "' was not found at " + trimmedBase + ". Run: ollama pull " + model);
         }
         if (res.statusCode() < 200 || res.statusCode() >= 300) {
             return new LlmCallResult(false, null, "PROVIDER_ERROR",
@@ -887,148 +679,16 @@ public class LlmAnswerService {
         JsonNode root = objectMapper.readTree(res.body());
         String rawContent = root.path("message").path("content").asText("");
         String cleanText = stripThinkingContent(rawContent);
-        Integer evalTokens = root.has("eval_count") ? root.path("eval_count").asInt() : null;
-        Long durationMs = root.has("total_duration") ? root.path("total_duration").asLong() / 1_000_000L : null;
         if (cleanText.isBlank()) {
             return new LlmCallResult(false, null, "EMPTY_RESPONSE",
-                    "Ollama model '" + model + "' returned an empty final answer.", evalTokens, durationMs);
+                    "Ollama model '" + model + "' returned an empty final answer.");
         }
-        return new LlmCallResult(true, cleanText, null, null, evalTokens, durationMs);
-    }
-
-    private LlmCallResult callOllamaStream(
-            String systemPrompt,
-            List<ChatTurn> historyTurns,
-            String userPrompt,
-            StreamCallbacks callbacks,
-            AtomicBoolean cancelled
-    ) throws Exception {
-        String chatUrl = resolveOllamaChatUrl();
-        String model = resolveOllamaModel();
-        Map<String, Object> payload = buildOllamaPayload(model, true, systemPrompt, historyTurns, userPrompt);
-
-        HttpRequest.Builder reqBuilder = HttpRequest.newBuilder()
-                .uri(URI.create(chatUrl))
-                .timeout(Duration.ofSeconds(getTimeoutSeconds()))
-                .header("Content-Type", "application/json");
-        if (appProperties.getLlm().getApiKey() != null && !appProperties.getLlm().getApiKey().isBlank()) {
-            reqBuilder.header("Authorization", "Bearer " + appProperties.getLlm().getApiKey().trim());
-        }
-
-        HttpResponse<InputStream> res = httpClient.send(
-                reqBuilder.POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(payload))).build(),
-                HttpResponse.BodyHandlers.ofInputStream()
-        );
-        if (res.statusCode() == 404) {
-            try (InputStream ignored = res.body()) {}
-            return new LlmCallResult(false, null, "MODEL_NOT_FOUND",
-                    "Ollama model '" + model + "' was not found. Run: ollama pull " + model);
-        }
-        if (res.statusCode() < 200 || res.statusCode() >= 300) {
-            try (InputStream ignored = res.body()) {}
-            return new LlmCallResult(false, null, "PROVIDER_ERROR",
-                    "Ollama returned HTTP " + res.statusCode() + ".");
-        }
-
-        StringBuilder rawContent = new StringBuilder();
-        long lastThinkingBeatMs = 0L;
-        boolean answeringNotified = false;
-        boolean insideThinkTag = false;
-        StringBuilder pendingTagCheck = new StringBuilder();
-        Integer evalTokens = null;
-        Long durationMs = null;
-
-        try (InputStream is = res.body();
-             BufferedReader reader = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                if (cancelled != null && cancelled.get()) {
-                    return new LlmCallResult(false, stripThinkingContent(rawContent.toString()),
-                            "CANCELLED", "Generation stopped by user.");
-                }
-                if (line.isBlank()) {
-                    continue;
-                }
-                JsonNode chunk = objectMapper.readTree(line);
-                JsonNode msg = chunk.path("message");
-                String thinkingPiece = msg.path("thinking").asText("");
-                if (!thinkingPiece.isEmpty() && !answeringNotified) {
-                    long nowMs = System.currentTimeMillis();
-                    if (lastThinkingBeatMs == 0L || (nowMs - lastThinkingBeatMs) >= 4000L) {
-                        lastThinkingBeatMs = nowMs;
-                        callbacks.onStage("thinking", "Reasoning...");
-                    }
-                }
-                String piece = msg.path("content").asText("");
-                if (!piece.isEmpty()) {
-                    rawContent.append(piece);
-                    String lowerPiece = piece.toLowerCase(Locale.ROOT);
-                    if (lowerPiece.contains("<think>")) {
-                        insideThinkTag = true;
-                        continue;
-                    }
-                    if (insideThinkTag) {
-                        if (lowerPiece.contains("</think>")) {
-                            insideThinkTag = false;
-                            int idx = lowerPiece.indexOf("</think>") + 8;
-                            String tail = piece.substring(Math.min(idx, piece.length()));
-                            if (!tail.isEmpty()) {
-                                if (!answeringNotified) {
-                                    answeringNotified = true;
-                                    callbacks.onStage("streaming", "Generating answer...");
-                                }
-                                callbacks.onDelta(tail);
-                            }
-                        }
-                        continue;
-                    }
-                    // Buffer tiny prefix only if it starts with '<' or whitespace before '</think>'
-                    if (!answeringNotified) {
-                        pendingTagCheck.append(piece);
-                        String buf = pendingTagCheck.toString();
-                        String bufLower = buf.toLowerCase(Locale.ROOT);
-                        if (bufLower.contains("<think>")) {
-                            insideThinkTag = true;
-                            pendingTagCheck.setLength(0);
-                            continue;
-                        }
-                        if (buf.startsWith("<") && buf.length() < 12) {
-                            continue;
-                        }
-                        answeringNotified = true;
-                        callbacks.onStage("streaming", "Generating answer...");
-                        callbacks.onDelta(buf);
-                        pendingTagCheck.setLength(0);
-                    } else {
-                        callbacks.onDelta(piece);
-                    }
-                }
-                if (chunk.path("done").asBoolean(false)) {
-                    if (chunk.has("eval_count")) {
-                        evalTokens = chunk.path("eval_count").asInt();
-                    }
-                    if (chunk.has("total_duration")) {
-                        durationMs = chunk.path("total_duration").asLong() / 1_000_000L;
-                    }
-                    break;
-                }
-            }
-        }
-        if (pendingTagCheck.length() > 0 && !(cancelled != null && cancelled.get())) {
-            callbacks.onDelta(pendingTagCheck.toString());
-        }
-
-        String cleanText = stripThinkingContent(rawContent.toString());
-        if (cleanText.isBlank()) {
-            return new LlmCallResult(false, null, "EMPTY_RESPONSE",
-                    "Ollama model '" + model + "' returned an empty final answer.", evalTokens, durationMs);
-        }
-        return new LlmCallResult(true, cleanText, null, null, evalTokens, durationMs);
+        return new LlmCallResult(true, cleanText, null, null);
     }
 
     /**
-     * Removes any internal reasoning/thinking blocks (&lt;think&gt;...&lt;/think&gt;, orphan tags,
-     * and leading scratchpad monologue paragraphs) so users always receive only clean final answers.
+     * Removes any internal reasoning/thinking blocks (&lt;think&gt;...&lt;/think&gt; or leading text before &lt;/think&gt;)
+     * so users always receive only clean final answers.
      */
     public static String stripThinkingContent(String raw) {
         if (raw == null || raw.isBlank()) {
@@ -1046,19 +706,6 @@ public class LlmAnswerService {
             cleaned = cleaned.replaceFirst("(?is)^<think>", "");
         }
         cleaned = cleaned.replace("/no_think", "").trim();
-
-        // Strip leading internal monologue paragraphs ONLY when real answer content follows
-        String[] blocks = cleaned.split("\\r?\\n\\r?\\n");
-        if (blocks.length > 1) {
-            int firstReal = 0;
-            while (firstReal < blocks.length - 1
-                    && META_MONOLOGUE_START.matcher(blocks[firstReal].trim()).matches()) {
-                firstReal++;
-            }
-            if (firstReal > 0) {
-                cleaned = String.join("\n\n", Arrays.copyOfRange(blocks, firstReal, blocks.length)).trim();
-            }
-        }
         return cleaned;
     }
 

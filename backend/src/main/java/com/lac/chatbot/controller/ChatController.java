@@ -16,13 +16,11 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
-import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 @RestController
 @RequestMapping("/api/chat")
@@ -49,21 +47,6 @@ public class ChatController {
     public ResponseEntity<MessageDto> ask(@Valid @RequestBody ChatAskRequest request) {
         UserPrincipal principal = SecurityUtils.requireCurrentUser();
         return ResponseEntity.ok(chatService.askQuestion(principal.getId(), request));
-    }
-
-    @PostMapping(value = "/ask/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    public SseEmitter askStream(@Valid @RequestBody ChatAskRequest request) {
-        UserPrincipal principal = SecurityUtils.requireCurrentUser();
-        SseEmitter emitter = new SseEmitter(320_000L);
-        AtomicBoolean cancelled = new AtomicBoolean(false);
-        emitter.onCompletion(() -> cancelled.set(true));
-        emitter.onTimeout(() -> {
-            cancelled.set(true);
-            emitter.complete();
-        });
-        emitter.onError(ex -> cancelled.set(true));
-        Thread.ofVirtual().start(() -> chatService.streamQuestion(principal.getId(), request, emitter, cancelled));
-        return emitter;
     }
 
     @GetMapping("/conversations")
